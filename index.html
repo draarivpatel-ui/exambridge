@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#1E3A2F">
+  <title>ExamBridge - Finals Week Study Planner</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="192x192" href="assets/icon-192.png">
+  <link rel="apple-touch-icon" href="assets/icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+  <script src="src/exambridge_engine.js"></script>
+  <script src="src/presets.js"></script>
+  <script src="src/app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to planner</a>
+  <header class="app-header">
+    <div class="brand-lockup">
+      <div class="brand-mark" aria-hidden="true">EB</div>
+      <div>
+        <h1>ExamBridge</h1>
+      </div>
+    </div>
+    <div class="header-actions">
+      <button type="button" class="quiet-button" id="theme-toggle" aria-pressed="false">Evening mode</button>
+    </div>
+  </header>
+
+  <main id="main-content">
+    <section class="hero-strip paper-card" aria-labelledby="hero-title">
+      <h2 id="hero-title" class="hero-value">Finals-week schedule that protects your sleep and lifts your weakest topic.</h2>
+      <p class="hero-proof" id="hero-proof" aria-live="polite">Building your plan.</p>
+    </section>
+
+    <section class="control-sheet paper-card" aria-labelledby="controls-title">
+      <div class="section-heading-row">
+        <h2 id="controls-title">Planner controls</h2>
+        <span class="save-state" id="save-state">Autosaved locally</span>
+      </div>
+      <div class="control-grid">
+        <label class="field-control">
+          <span>Student preset</span>
+          <select id="preset-select"></select>
+        </label>
+        <fieldset class="strategy-picker">
+          <legend>Strategy</legend>
+          <button type="button" data-strategy="spaced_optimal" class="strategy-button active">Spaced plan</button>
+          <button type="button" data-strategy="cram_last_minute" class="strategy-button" id="cram-strategy-button">Last-minute cram</button>
+          <button type="button" data-strategy="equal_time" class="strategy-button">Equal split</button>
+        </fieldset>
+        <label class="field-control range-control">
+          <span>Daily study cap <strong id="cap-value">240 min</strong></span>
+          <input type="range" id="daily-cap" min="60" max="480" step="15">
+        </label>
+        <label class="field-control range-control">
+          <span>Sleep guard <strong id="sleep-value">8 h</strong></span>
+          <input type="range" id="sleep-guard" min="6" max="9.5" step="0.25">
+        </label>
+        <label class="field-control">
+          <span>Study block</span>
+          <select id="block-minutes">
+            <option value="45">45 minutes</option>
+            <option value="30">30 minutes</option>
+          </select>
+        </label>
+        <label class="field-control">
+          <span>Recall curve course</span>
+          <select id="curve-course-select">
+            <option value="all">All courses</option>
+          </select>
+        </label>
+      </div>
+    </section>
+
+    <section class="metric-grid" aria-label="Plan metrics">
+      <article class="metric-card paper-card">
+        <span class="metric-label">Weakest topic</span>
+        <strong id="metric-worst">0%</strong>
+        <span class="metric-sub" id="metric-worst-sub"></span>
+      </article>
+      <article class="metric-card paper-card">
+        <span class="metric-label">Exam-day recall</span>
+        <strong id="metric-recall">0%</strong>
+      </article>
+      <article class="metric-card paper-card">
+        <span class="metric-label">Study time</span>
+        <strong id="metric-minutes">0 min</strong>
+      </article>
+      <article class="metric-card paper-card">
+        <span class="metric-label">Daily balance</span>
+        <strong id="metric-fairness">0%</strong>
+      </article>
+      <article class="metric-card paper-card">
+        <span class="metric-label">Sleep protected</span>
+        <strong id="metric-sleep">-</strong>
+      </article>
+    </section>
+
+    <div id="storage-warning" class="storage-warning" role="status" hidden></div>
+    <div id="validation-panel" class="validation-panel" hidden></div>
+
+    <div class="workspace-layout">
+      <div class="visual-column">
+        <section class="paper-card visual-card" aria-labelledby="timeline-title">
+          <div class="section-heading-row">
+            <h2 id="timeline-title">Finals timeline grid</h2>
+            <span class="canvas-hint">Select a day to inspect it</span>
+          </div>
+          <canvas id="timeline-canvas" class="wide-canvas" height="520" role="img" tabindex="0" aria-label="Day-by-day finals timeline with study blocks, exam markers, and load bars. Use left and right arrow keys to inspect days."></canvas>
+          <div id="day-inspector" class="day-inspector" aria-live="polite">Choose a day column to inspect its study blocks.</div>
+        </section>
+
+        <section class="paper-card visual-card" aria-labelledby="curve-title">
+          <div class="section-heading-row">
+            <h2 id="curve-title">Predicted Exam-Day Recall: Spaced Plan vs Last-Minute Cram</h2>
+            <span class="canvas-hint" id="curve-hint">Solid: spaced plan. Dashed: cram baseline.</span>
+          </div>
+          <canvas id="curve-canvas" class="wide-canvas" height="360" role="img" tabindex="0" data-interactive-canvas aria-label="Predicted exam-day recall for the spaced plan and the cram baseline. Use left and right arrow keys, or move the pointer, to read exact values."></canvas>
+          <p id="curve-readout" class="visually-hidden" aria-live="polite"></p>
+          <div id="curve-legend" class="curve-legend" aria-hidden="true"></div>
+        </section>
+
+        <section class="paper-card visual-card" aria-labelledby="pod-map-title">
+          <div class="section-heading-row">
+            <h2 id="pod-map-title">Study-pod overlap map</h2>
+            <span class="canvas-hint">Shared windows and peer teaching</span>
+          </div>
+          <canvas id="pod-canvas" class="wide-canvas" height="330" role="img" tabindex="0" data-interactive-canvas aria-label="Study-pod overlap timeline and directed peer-teaching assignments. Use left and right arrow keys, or move the pointer, to read each window and teaching session."></canvas>
+          <p id="pod-readout" class="visually-hidden" aria-live="polite"></p>
+          <div id="pod-match-list" class="pod-match-list"></div>
+        </section>
+
+        <section class="paper-card" aria-labelledby="comparison-title">
+          <h2 id="comparison-title">Strategy comparison</h2>
+          <div class="table-wrap">
+            <table id="comparison-table">
+              <caption id="comparison-caption"></caption>
+              <thead>
+                <tr>
+                  <th>Strategy</th>
+                  <th class="number">Weakest topic</th>
+                  <th class="number">Exam recall</th>
+                  <th class="number">Daily balance</th>
+                  <th class="number">Study ends by</th>
+                  <th class="number">Study time</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="paper-card export-card" aria-labelledby="export-title">
+          <h2 id="export-title">Export &amp; Share</h2>
+          <div class="action-row">
+            <button type="button" id="download-ics-button">Calendar file</button>
+            <button type="button" id="download-csv-button">CSV schedule</button>
+            <button type="button" id="download-markdown-button">Markdown brief</button>
+            <button type="button" id="copy-markdown-button">Copy brief</button>
+            <button type="button" id="print-button">Print brief</button>
+            <button type="button" id="export-json-button">Export JSON</button>
+            <button type="button" class="danger-button" id="reset-button">Reset planner</button>
+          </div>
+        </section>
+      </div>
+
+      <aside class="editor-column">
+        <section class="paper-card editor-card" aria-labelledby="course-editor-title">
+          <div class="section-heading-row">
+            <h2 id="course-editor-title">Courses and topics</h2>
+            <button type="button" id="add-course-button">Add course</button>
+          </div>
+          <div id="course-editor"></div>
+        </section>
+
+        <section class="paper-card editor-card" aria-labelledby="pod-editor-title">
+          <div class="section-heading-row">
+            <h2 id="pod-editor-title">Study-pod roster</h2>
+            <button type="button" id="add-student-button">Add student</button>
+          </div>
+          <p class="editor-help">Pick each topic from the suggestions so classmates share one spelling. Confidence runs 1 (lost) to 5 (could teach it). Free windows use day 0-6 with times such as 1 16:15-18:30, separated by semicolons.</p>
+          <datalist id="pod-topic-options"></datalist>
+          <div id="pod-editor"></div>
+        </section>
+
+        <section class="paper-card editor-card" aria-labelledby="json-title">
+          <h2 id="json-title">Workspace JSON</h2>
+          <textarea id="json-io" spellcheck="false" rows="12" aria-label="Workspace JSON import and export text"></textarea>
+          <input type="file" id="json-file-input" accept="application/json,.json" hidden>
+          <div class="action-row compact-actions">
+            <button type="button" id="import-json-button">Import JSON</button>
+            <button type="button" id="choose-json-file-button">Open JSON file</button>
+            <button type="button" id="download-json-button">Download JSON</button>
+          </div>
+        </section>
+      </aside>
+    </div>
+  </main>
+
+  <section class="print-brief" id="print-brief" aria-label="Printable study brief"></section>
+</body>
+</html>

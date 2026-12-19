@@ -1,0 +1,1902 @@
+/* ExamBridge browser application. Zero dependencies and offline first. */
+(function runExamBridgeApp() {
+  "use strict";
+
+  const engine = window.ExamBridgeEngine;
+  const presets = window.ExamBridgePresets;
+  if (!engine || !presets) {
+    document.body.innerHTML = "<main class='validation-panel'>ExamBridge engine failed to load.</main>";
+    return;
+  }
+
+  const STORAGE_KEY = "exambridge.workspace.v1";
+  const DEFAULT_PRESET_ID = "study_pod_four";
+  const MIDDLE_DOT = "\u00B7";
+  const strategyToKey = {
+    spaced_optimal: "spaced",
+    cram_last_minute: "cram",
+    equal_time: "equal"
+  };
+  const coursePalettes = {
+    light: ["#1E3A2F", "#C85A32", "#B8872B", "#3E638C", "#76506F", "#357B70", "#7B4E9E", "#A65046"],
+    dark: ["#A8CDB4", "#E28A62", "#D8AD55", "#86A9D0", "#BC94B5", "#78B9AE", "#B7A0E5", "#E09386"]
+  };
+  const dayNames = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+  const elements = {
+    presetSelect: document.getElementById("preset-select"),
+    strategyButtons: Array.from(document.querySelectorAll(".strategy-button")),
+    dailyCap: document.getElementById("daily-cap"),
+    capValue: document.getElementById("cap-value"),
+    sleepGuard: document.getElementById("sleep-guard"),
+    sleepValue: document.getElementById("sleep-value"),
+    blockMinutes: document.getElementById("block-minutes"),
+    curveCourseSelect: document.getElementById("curve-course-select"),
+    themeToggle: document.getElementById("theme-toggle"),
+    printButton: document.getElementById("print-button"),
+    saveState: document.getElementById("save-state"),
+    validationPanel: document.getElementById("validation-panel"),
+    storageWarning: document.getElementById("storage-warning"),
+    heroProof: document.getElementById("hero-proof"),
+    cramStrategyButton: document.getElementById("cram-strategy-button"),
+    metricRecall: document.getElementById("metric-recall"),
+    metricWorst: document.getElementById("metric-worst"),
+    metricWorstSub: document.getElementById("metric-worst-sub"),
+    metricMinutes: document.getElementById("metric-minutes"),
+    metricFairness: document.getElementById("metric-fairness"),
+    metricSleep: document.getElementById("metric-sleep"),
+    timelineCanvas: document.getElementById("timeline-canvas"),
+    curveCanvas: document.getElementById("curve-canvas"),
+    curveTitle: document.getElementById("curve-title"),
+    curveHint: document.getElementById("curve-hint"),
+    curveReadout: document.getElementById("curve-readout"),
+    curveLegend: document.getElementById("curve-legend"),
+    podCanvas: document.getElementById("pod-canvas"),
+    podReadout: document.getElementById("pod-readout"),
+    podMatchList: document.getElementById("pod-match-list"),
+    podTopicOptions: document.getElementById("pod-topic-options"),
+    dayInspector: document.getElementById("day-inspector"),
+    comparisonBody: document.querySelector("#comparison-table tbody"),
+    comparisonCaption: document.getElementById("comparison-caption"),
+    courseEditor: document.getElementById("course-editor"),
+    podEditor: document.getElementById("pod-editor"),
+    addCourseButton: document.getElementById("add-course-button"),
+    addStudentButton: document.getElementById("add-student-button"),
+    exportJsonButton: document.getElementById("export-json-button"),
+    importJsonButton: document.getElementById("import-json-button"),
+    downloadCsvButton: document.getElementById("download-csv-button"),
+    downloadIcsButton: document.getElementById("download-ics-button"),
+    copyMarkdownButton: document.getElementById("copy-markdown-button"),
+    downloadMarkdownButton: document.getElementById("download-markdown-button"),
+    resetButton: document.getElementById("reset-button"),
+    jsonIo: document.getElementById("json-io"),
+    jsonFileInput: document.getElementById("json-file-input"),
+    chooseJsonFileButton: document.getElementById("choose-json-file-button"),
+    downloadJsonButton: document.getElementById("download-json-button"),
+    printBrief: document.getElementById("print-brief")
+  };
+
+  const state = {
+    workspace: null,
+    strategy: "spaced_optimal",
+    presetId: DEFAULT_PRESET_ID,
+    selectedDay: 0,
+    curveCourse: "all",
+    theme: "light"
+  };
+
+  let comparison = null;
+  let activeResult = null;
+  let podResult = null;
+  let forecastSpaced = null;
+  let forecastCram = null;
+  let timelineRegions = [];
+  let curvePlotMetrics = null;
+  let curveHover = null;
+  let podHitRegions = [];
+  let podHover = null;
+  let podFocusIndex = -1;
+  let refreshTimer = 0;
+  let resizeTimer = 0;
+  let lastValidWorkspace = null;
+  let draftInvalid = false;
+  // Boot-time guard: when the saved workspace fails current validation it is kept untouched in
+  // localStorage until the user makes a deliberate valid edit or presses Reset.
+  let storageLocked = false;
+  let storageWarning = "";
+  let pendingUserEdit = false;
+  // Per-student free-window text that failed to parse; the model keeps its last good windows.
+  let podDraftErrors = {};
+
+  function escapeHtml(value) {
+    return String(value == null ? "" : value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function percent(value, digits) {
+    return Number(value).toFixed(digits == null ? 1 : digits) + "%";
+  }
+
+  function strategyName(strategy) {
+    return engine.strategyLabel(strategy, state.workspace ? state.workspace.settings : null);
+  }
+
+  // Whole percents read best in a headline; fall back to one decimal if rounding would tie.
+  function percentPair(a, b) {
+    const digits = Math.round(a) === Math.round(b) && Math.abs(a - b) > 0.05 ? 1 : 0;
+    return [percent(a, digits), percent(b, digits)];
+  }
+
+  function cssVar(name) {
+    return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  }
+
+  function clone(value) {
+    return JSON.parse(JSON.stringify(value));
+  }
+
+  function defaultWorkspace() {
+    return presets.getPreset(state.presetId);
+  }
+
+  function loadStoredState() {
+    // Boot only reads localStorage; it never writes or removes the key.
+    try {
+      const decision = engine.resolveStoredState(localStorage.getItem(STORAGE_KEY));
+      storageLocked = decision.preserveStorage;
+      storageWarning = decision.warning;
+      const stored = decision.stored;
+      if (stored) {
+        if (typeof stored.presetId === "string" && Object.prototype.hasOwnProperty.call(presets.factories, stored.presetId)) {
+          state.presetId = stored.presetId;
+        }
+        if (["spaced_optimal", "cram_last_minute", "equal_time"].includes(stored.strategy)) {
+          state.strategy = stored.strategy;
+        }
+        if (stored.theme === "dark" || stored.theme === "light") {
+          state.theme = stored.theme;
+        }
+        if (typeof stored.curveCourse === "string") {
+          state.curveCourse = stored.curveCourse;
+        }
+        state.workspace = decision.workspace || defaultWorkspace();
+      } else {
+        state.workspace = defaultWorkspace();
+      }
+    } catch (error) {
+      state.workspace = defaultWorkspace();
+    }
+  }
+
+  function persistState() {
+    // Only a workspace that passed validation is ever written; an invalid draft stays in memory
+    // so the last good plan survives a reload.
+    const workspaceToSave = lastValidWorkspace || (engine.validateWorkspace(state.workspace).valid ? state.workspace : null);
+    renderStorageWarning();
+    if (draftInvalid || pendingUserEdit || podDraftErrorList().length > 0) {
+      elements.saveState.textContent = "Unsaved draft - fix errors to save";
+      return;
+    }
+    if (storageLocked) {
+      elements.saveState.textContent = "Saved plan kept - edit or reset to replace";
+      return;
+    }
+    try {
+      if (workspaceToSave) {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({
+          workspace: workspaceToSave,
+          strategy: state.strategy,
+          presetId: state.presetId,
+          curveCourse: state.curveCourse,
+          theme: state.theme
+        }));
+      }
+      elements.saveState.textContent = "Autosaved locally";
+    } catch (error) {
+      elements.saveState.textContent = "Local autosave unavailable";
+    }
+  }
+
+  function renderStorageWarning() {
+    if (!elements.storageWarning) {
+      return;
+    }
+    elements.storageWarning.hidden = !storageWarning;
+    elements.storageWarning.textContent = storageWarning;
+  }
+
+  // Marks the next recompute as a deliberate user edit; only a valid one unlocks storage.
+  function markUserEdit() {
+    pendingUserEdit = true;
+  }
+
+  function podDraftErrorList() {
+    return Object.keys(podDraftErrors).reduce(function collect(list, key) {
+      const student = state.workspace.pod.students[Number(key)];
+      const who = student && student.name ? student.name : "Student " + (Number(key) + 1);
+      return list.concat(podDraftErrors[key].map(function label(error) { return who + ": " + error; }));
+    }, []);
+  }
+
+  function scheduleRecompute() {
+    markUserEdit();
+    window.clearTimeout(refreshTimer);
+    elements.saveState.textContent = "Saving changes...";
+    refreshTimer = window.setTimeout(function refreshAfterEdit() {
+      recompute(false);
+    }, 160);
+  }
+
+  function initializePresetOptions() {
+    elements.presetSelect.innerHTML = presets.listPresets().map(function optionFor(preset) {
+      return "<option value='" + escapeHtml(preset.id) + "'>" + escapeHtml(preset.name) + "</option>";
+    }).join("");
+  }
+
+  function applyTheme() {
+    document.documentElement.dataset.theme = state.theme;
+    elements.themeToggle.setAttribute("aria-pressed", state.theme === "dark" ? "true" : "false");
+    elements.themeToggle.textContent = state.theme === "dark" ? "Paper mode" : "Evening mode";
+  }
+
+  function syncRange(input, value, baseMin, baseMax, baseStep) {
+    // Imported settings may sit outside the default slider bounds; widen the range instead of
+    // letting the browser silently clamp the value on the next drag.
+    const numeric = Number(value);
+    input.min = String(Math.min(baseMin, numeric));
+    input.max = String(Math.max(baseMax, numeric));
+    const offset = (numeric - baseMin) / baseStep;
+    const aligned = numeric >= baseMin && numeric <= baseMax && Math.abs(offset - Math.round(offset)) < 1e-9;
+    input.step = aligned ? String(baseStep) : "any";
+    input.value = String(numeric);
+  }
+
+  function syncControlValues() {
+    const settings = state.workspace.settings;
+    elements.presetSelect.value = state.presetId;
+    syncRange(elements.dailyCap, settings.maxDailyStudyMinutes, 60, 480, 15);
+    elements.capValue.textContent = Math.round(settings.maxDailyStudyMinutes) + " min";
+    syncRange(elements.sleepGuard, settings.sleepGuardHours, 6, 9.5, 0.25);
+    elements.sleepValue.textContent = Number(settings.sleepGuardHours).toFixed(2).replace(/0+$/, "").replace(/\.$/, "") + " h";
+    elements.blockMinutes.value = String(settings.blockMinutes);
+    elements.cramStrategyButton.textContent = strategyName("cram_last_minute");
+    elements.strategyButtons.forEach(function eachButton(button) {
+      const active = button.dataset.strategy === state.strategy;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+    const currentCurve = state.curveCourse;
+    const options = ["<option value='all'>All courses</option>"].concat(state.workspace.courses.map(function optionFor(course) {
+      return "<option value='" + escapeHtml(course.id) + "'>" + escapeHtml(course.name) + "</option>";
+    }));
+    elements.curveCourseSelect.innerHTML = options.join("");
+    elements.curveCourseSelect.value = state.workspace.courses.some(function hasCourse(course) { return course.id === currentCurve; }) ? currentCurve : "all";
+    state.curveCourse = elements.curveCourseSelect.value;
+  }
+
+  function resultForStrategy(strategy) {
+    return comparison ? comparison[strategyToKey[strategy]] : null;
+  }
+
+  function recompute(renderEditors) {
+    const validation = engine.validateWorkspace(state.workspace);
+    const draftErrors = podDraftErrorList();
+    if (!validation.valid || draftErrors.length) {
+      comparison = null;
+      activeResult = null;
+      podResult = null;
+      forecastSpaced = null;
+      forecastCram = null;
+      curvePlotMetrics = null;
+      curveHover = null;
+      podHitRegions = [];
+      podHover = null;
+      draftInvalid = true;
+      renderValidation(draftErrors.concat(validation.valid ? [] : validation.errors));
+      renderHero();
+      renderMetrics();
+      renderComparison();
+      renderDayInspector();
+      renderPrintBrief();
+      clearCanvas(elements.timelineCanvas, "Fix the workspace entries to rebuild the timeline.");
+      clearCanvas(elements.curveCanvas, "Fix the workspace entries to rebuild recall curves.");
+      clearCanvas(elements.podCanvas, "Fix the workspace entries to rebuild the pod map.");
+      elements.curveLegend.innerHTML = "";
+      elements.podMatchList.innerHTML = "";
+      persistState();
+      return;
+    }
+    state.workspace = validation.workspace;
+    lastValidWorkspace = clone(validation.workspace);
+    draftInvalid = false;
+    if (pendingUserEdit) {
+      storageLocked = false;
+      storageWarning = "";
+      pendingUserEdit = false;
+    }
+    renderValidation([]);
+    comparison = engine.compareStrategies(state.workspace);
+    activeResult = resultForStrategy(state.strategy);
+    forecastSpaced = engine.buildRecallForecast(state.workspace, comparison.spaced);
+    forecastCram = engine.buildRecallForecast(state.workspace, comparison.cram);
+    podResult = state.workspace.pod.students.length >= 2 ? engine.matchStudyPod(state.workspace.pod, { sessionMinutes: 30 }) : null;
+    state.selectedDay = Math.max(0, Math.min(state.selectedDay, examHorizon()));
+    syncControlValues();
+    renderHero();
+    renderMetrics();
+    renderComparison();
+    drawTimeline();
+    drawRecallCurve();
+    drawPodMap();
+    renderDayInspector();
+    renderPrintBrief();
+    if (renderEditors) {
+      renderCourseEditor();
+      renderPodEditor();
+    }
+    persistState();
+  }
+
+  function renderValidation(errors) {
+    if (!errors.length) {
+      elements.validationPanel.hidden = true;
+      elements.validationPanel.innerHTML = "";
+      return;
+    }
+    elements.validationPanel.hidden = false;
+    elements.validationPanel.innerHTML = "<strong>Workspace needs attention:</strong><ul>" + errors.slice(0, 8).map(function item(error) {
+      return "<li>" + escapeHtml(error) + "</li>";
+    }).join("") + "</ul>";
+  }
+
+  function renderHero() {
+    if (!comparison) {
+      elements.heroProof.textContent = "Fix the highlighted entries to rebuild your plan.";
+      return;
+    }
+    const spaced = comparison.spaced.metrics;
+    const equal = comparison.equal.metrics;
+    const pair = percentPair(spaced.worstTopicRecallPercent, equal.worstTopicRecallPercent);
+    const highlight = "<strong>" + pair[0] + " vs " + pair[1] + "</strong>";
+    if (spaced.totalMinutes === equal.totalMinutes) {
+      elements.heroProof.innerHTML = "Same study time: weakest topic " + highlight + " compared to splitting time evenly.";
+    } else {
+      elements.heroProof.innerHTML = "Weakest topic " + highlight + " compared to splitting time evenly, using " +
+        spaced.totalMinutes + " vs " + equal.totalMinutes + " study minutes.";
+    }
+  }
+
+  function inlineMetric(main, detail) {
+    return escapeHtml(main) + (detail ? "<span class='metric-inline'> " + MIDDLE_DOT + " " + escapeHtml(detail) + "</span>" : "");
+  }
+
+  function sleepDetail(metrics) {
+    return metrics.latestBlockEnd ? "Ends by " + metrics.latestBlockEnd : "No study blocks";
+  }
+
+  function sleepHours(metrics) {
+    return Number(metrics.sleepGuardHours).toFixed(2).replace(/0+$/, "").replace(/\.$/, "") + "h";
+  }
+
+  function renderMetrics() {
+    if (!activeResult) {
+      elements.metricRecall.textContent = "-";
+      elements.metricWorst.textContent = "-";
+      elements.metricWorstSub.textContent = "";
+      elements.metricMinutes.textContent = "-";
+      elements.metricFairness.textContent = "-";
+      elements.metricSleep.textContent = "-";
+      return;
+    }
+    const metrics = activeResult.metrics;
+    elements.metricRecall.textContent = percent(metrics.examRecallPercent);
+    elements.metricWorst.textContent = percent(metrics.worstTopicRecallPercent);
+    const reference = state.strategy === "spaced_optimal" ? "equal_time" : "spaced_optimal";
+    elements.metricWorstSub.textContent = strategyName(reference) + ": " + percent(resultForStrategy(reference).metrics.worstTopicRecallPercent);
+    elements.metricMinutes.textContent = metrics.totalMinutes + " min";
+    elements.metricFairness.innerHTML = inlineMetric(percent(metrics.jainFairness * 100, 0), "Peak " + metrics.peakDailyMinutes + " min");
+    elements.metricSleep.innerHTML = inlineMetric(sleepHours(metrics), sleepDetail(metrics));
+  }
+
+  function renderComparison() {
+    if (!comparison) {
+      elements.comparisonBody.innerHTML = "";
+      elements.comparisonCaption.textContent = "";
+      return;
+    }
+    const spaced = comparison.spaced.metrics;
+    const equal = comparison.equal.metrics;
+    const pair = percentPair(spaced.worstTopicRecallPercent, equal.worstTopicRecallPercent);
+    elements.comparisonCaption.textContent = spaced.totalMinutes === equal.totalMinutes ?
+      "Weakest topic vs equal split at the same " + spaced.totalMinutes + " study minutes: " + pair[0] + " vs " + pair[1] + "." :
+      "Weakest topic vs equal split: " + pair[0] + " vs " + pair[1] + " (" + spaced.totalMinutes + " vs " + equal.totalMinutes + " study minutes).";
+    elements.comparisonBody.innerHTML = ["spaced_optimal", "equal_time", "cram_last_minute"].map(function rowHtml(strategy) {
+      const metrics = resultForStrategy(strategy).metrics;
+      const active = strategy === state.strategy;
+      return "<tr class='" + (active ? "active-strategy" : "") + "'>" +
+        "<td>" + escapeHtml(strategyName(strategy)) + "</td>" +
+        "<td class='number'>" + percent(metrics.worstTopicRecallPercent) + "</td>" +
+        "<td class='number'>" + percent(metrics.examRecallPercent) + "</td>" +
+        "<td class='number'>" + percent(metrics.jainFairness * 100, 0) + "</td>" +
+        "<td class='number'>" + escapeHtml(metrics.latestBlockEnd || "-") + "</td>" +
+        "<td class='number'>" + metrics.totalMinutes + " min</td>" +
+        "</tr>";
+    }).join("");
+  }
+
+  function setupCanvas(canvas) {
+    const cssWidth = Math.max(240, Math.floor(canvas.getBoundingClientRect().width || canvas.clientWidth || 760));
+    if (!canvas.dataset.cssHeight) {
+      canvas.dataset.cssHeight = String(Math.max(280, Number(canvas.getAttribute("height")) || 340));
+    }
+    const cssHeight = Number(canvas.dataset.cssHeight);
+    canvas.dataset.logicalWidth = String(cssWidth);
+    const ratio = Math.max(1, window.devicePixelRatio || 1);
+    canvas.width = Math.floor(cssWidth * ratio);
+    canvas.height = Math.floor(cssHeight * ratio);
+    canvas.style.height = cssHeight + "px";
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    ctx.clearRect(0, 0, cssWidth, cssHeight);
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    return { ctx, width: cssWidth, height: cssHeight };
+  }
+
+  function clearCanvas(canvas, message) {
+    const surface = setupCanvas(canvas);
+    surface.ctx.fillStyle = cssVar("--muted");
+    surface.ctx.font = "700 15px " + getComputedStyle(document.body).fontFamily;
+    surface.ctx.fillText(message, 24, 48);
+  }
+
+  function roundedRect(ctx, x, y, width, height, radius) {
+    const r = Math.min(radius, width / 2, height / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + width - r, y);
+    ctx.quadraticCurveTo(x + width, y, x + width, y + r);
+    ctx.lineTo(x + width, y + height - r);
+    ctx.quadraticCurveTo(x + width, y + height, x + width - r, y + height);
+    ctx.lineTo(x + r, y + height);
+    ctx.quadraticCurveTo(x, y + height, x, y + height - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  }
+
+  function canvasPoint(canvas, event) {
+    // Drawing uses a logical width that can exceed the rendered width on narrow screens, so
+    // scale pointer coordinates into drawing space.
+    const rect = canvas.getBoundingClientRect();
+    const logicalWidth = Number(canvas.dataset.logicalWidth) || rect.width || 1;
+    const logicalHeight = Number(canvas.dataset.cssHeight) || rect.height || 1;
+    const scaleX = rect.width > 0 ? logicalWidth / rect.width : 1;
+    const scaleY = rect.height > 0 ? logicalHeight / rect.height : 1;
+    return { x: (event.clientX - rect.left) * scaleX, y: (event.clientY - rect.top) * scaleY };
+  }
+
+  function drawCanvasTooltip(ctx, x, y, lines, width, height) {
+    const family = getComputedStyle(document.body).fontFamily;
+    ctx.save();
+    ctx.font = "700 11px " + family;
+    const textWidth = Math.max.apply(null, lines.map(function measure(line) { return ctx.measureText(line).width; }));
+    const boxWidth = Math.min(width - 16, textWidth + 20);
+    const boxHeight = lines.length * 15 + 13;
+    const left = Math.max(8, Math.min(x + 12, width - boxWidth - 8));
+    const top = Math.max(8, Math.min(y + 12, height - boxHeight - 8));
+    ctx.globalAlpha = 0.97;
+    roundedRect(ctx, left, top, boxWidth, boxHeight, 9);
+    ctx.fillStyle = cssVar("--card");
+    ctx.fill();
+    ctx.strokeStyle = cssVar("--border-strong");
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    lines.forEach(function writeLine(line, index) {
+      ctx.font = (index === 0 ? "800" : "700") + " 11px " + family;
+      ctx.fillStyle = index === 0 ? cssVar("--primary") : cssVar("--ink");
+      ctx.textAlign = "left";
+      ctx.fillText(line, left + 10, top + 17 + index * 15);
+    });
+    ctx.restore();
+  }
+
+  function recallAtTime(points, time) {
+    if (!points || !points.length) {
+      return null;
+    }
+    if (time <= points[0].time) {
+      return points[0].recall;
+    }
+    for (let index = 1; index < points.length; index += 1) {
+      if (points[index].time >= time) {
+        const before = points[index - 1];
+        const after = points[index];
+        const span = after.time - before.time;
+        const ratio = span <= 0 ? 0 : (time - before.time) / span;
+        return before.recall + (after.recall - before.recall) * ratio;
+      }
+    }
+    return points[points.length - 1].recall;
+  }
+
+  function courseColor(courseId) {
+    const index = Math.max(0, state.workspace.courses.findIndex(function findCourse(course) { return course.id === courseId; }));
+    const palette = coursePalettes[state.theme] || coursePalettes.light;
+    return palette[index % palette.length];
+  }
+
+  function examHorizon() {
+    return state.workspace.courses.reduce(function maxDay(maximum, course) {
+      return Math.max(maximum, course.examDay);
+    }, 1);
+  }
+
+  function fitText(ctx, text, maxWidth) {
+    const label = String(text);
+    if (ctx.measureText(label).width <= maxWidth) {
+      return label;
+    }
+    let cut = label.length;
+    while (cut > 1 && ctx.measureText(label.slice(0, cut) + ".").width > maxWidth) {
+      cut -= 1;
+    }
+    return cut > 2 ? label.slice(0, cut) + "." : "";
+  }
+
+  function timelineHourRange() {
+    const settings = state.workspace.settings;
+    const morning = settings.morningHour;
+    const cutoff = engine.sleepCutoffHour(settings);
+    const hours = [];
+    state.workspace.availability.forEach(function eachEntry(entry) {
+      entry.windows.forEach(function eachWindow(window) {
+        const start = Math.max(window.start, morning);
+        const end = Math.min(window.end, cutoff);
+        if (end > start) {
+          hours.push(start, end);
+        }
+      });
+    });
+    activeResult.blocks.forEach(function eachBlock(block) {
+      hours.push(block.startMin / 60, block.endMin / 60);
+    });
+    state.workspace.courses.forEach(function eachCourse(course) {
+      hours.push(course.examHour);
+    });
+    let minHour = hours.length ? Math.floor(Math.min.apply(null, hours)) : 6;
+    let maxHour = hours.length ? Math.ceil(Math.max.apply(null, hours)) : 23;
+    if (maxHour - minHour < 6) {
+      maxHour = Math.min(24, minHour + 6);
+      minHour = Math.max(0, maxHour - 6);
+    }
+    return { minHour, maxHour };
+  }
+
+  function drawTimeline() {
+    if (!activeResult) {
+      return;
+    }
+    const surface = setupCanvas(elements.timelineCanvas);
+    const ctx = surface.ctx;
+    const width = surface.width;
+    const height = surface.height;
+    const family = getComputedStyle(document.body).fontFamily;
+    const horizon = examHorizon();
+    const dayCount = horizon + 1;
+    const margin = { left: 50, right: 16, top: 48, bottom: 62 };
+    const plotWidth = width - margin.left - margin.right;
+    const plotHeight = height - margin.top - margin.bottom;
+    const columnWidth = plotWidth / dayCount;
+    const range = timelineHourRange();
+    const minHour = range.minHour;
+    const maxHour = range.maxHour;
+    const paper = cssVar("--card-warm");
+    const border = cssVar("--border");
+    const ink = cssVar("--ink");
+    const muted = cssVar("--muted");
+    const accent = cssVar("--accent");
+    timelineRegions = [];
+
+    ctx.fillStyle = paper;
+    ctx.fillRect(0, 0, width, height);
+    ctx.font = "700 10px " + family;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+
+    function yForHour(hour) {
+      return margin.top + (hour - minHour) / (maxHour - minHour) * (plotHeight - 34);
+    }
+
+    const hourStep = maxHour - minHour <= 16 ? 2 : 3;
+    for (let hour = minHour; hour <= maxHour; hour += hourStep) {
+      const y = yForHour(hour);
+      ctx.strokeStyle = border;
+      ctx.lineWidth = hour % 6 === 0 ? 1.2 : 0.55;
+      ctx.beginPath();
+      ctx.moveTo(margin.left, y);
+      ctx.lineTo(width - margin.right, y);
+      ctx.stroke();
+      ctx.fillStyle = muted;
+      ctx.textAlign = "right";
+      ctx.font = "700 10px " + family;
+      ctx.fillText(String(hour).padStart(2, "0") + ":00", margin.left - 8, y);
+    }
+
+    const loads = new Map();
+    activeResult.blocks.forEach(function countLoad(block) {
+      loads.set(block.day, (loads.get(block.day) || 0) + block.minutes);
+    });
+    const maxLoad = Math.max(60, state.workspace.settings.maxDailyStudyMinutes, Math.max.apply(null, Array.from(loads.values()).concat([0])));
+
+    for (let day = 0; day < dayCount; day += 1) {
+      const x = margin.left + day * columnWidth;
+      timelineRegions.push({ day, x0: x, x1: x + columnWidth });
+      ctx.fillStyle = day % 2 === 0 ? "rgba(30, 58, 47, 0.025)" : "rgba(200, 90, 50, 0.025)";
+      ctx.fillRect(x, margin.top, columnWidth, plotHeight - 20);
+      ctx.strokeStyle = border;
+      ctx.lineWidth = state.selectedDay === day ? 2.2 : 0.8;
+      ctx.strokeRect(x, margin.top, columnWidth, plotHeight - 20);
+      ctx.fillStyle = state.selectedDay === day ? accent : ink;
+      ctx.textAlign = "center";
+      ctx.font = "800 11px " + family;
+      ctx.fillText("D" + day, x + columnWidth / 2, margin.top - 12);
+      const date = engine.dateForPlanDay(state.workspace.meta.startDate, day).slice(5);
+      ctx.fillStyle = muted;
+      ctx.font = "700 10px " + family;
+      if (columnWidth > 44) {
+        ctx.fillText(date, x + columnWidth / 2, margin.top - 28);
+      }
+      const load = loads.get(day) || 0;
+      const barWidth = Math.max(0, (columnWidth - 10) * Math.min(1, load / maxLoad));
+      const barY = height - 48;
+      ctx.fillStyle = "rgba(104, 116, 109, 0.18)";
+      roundedRect(ctx, x + 5, barY, columnWidth - 10, 10, 5);
+      ctx.fill();
+      ctx.fillStyle = load > state.workspace.settings.maxDailyStudyMinutes ? cssVar("--danger") : accent;
+      if (barWidth > 1) {
+        roundedRect(ctx, x + 5, barY, barWidth, 10, 5);
+        ctx.fill();
+      }
+      ctx.fillStyle = muted;
+      ctx.font = "700 10px " + family;
+      ctx.fillText(Math.round(load) + "m", x + columnWidth / 2, barY + 22);
+    }
+
+    state.workspace.blocked.forEach(function drawBlocked(blockedWindow) {
+      if (blockedWindow.day > horizon || blockedWindow.end <= minHour || blockedWindow.start >= maxHour) {
+        return;
+      }
+      const x = margin.left + blockedWindow.day * columnWidth + 2;
+      const widthBlocked = Math.max(3, columnWidth - 4);
+      const y = yForHour(Math.max(minHour, blockedWindow.start));
+      const h = Math.max(4, yForHour(Math.min(maxHour, blockedWindow.end)) - y);
+      ctx.fillStyle = state.theme === "dark" ? "rgba(166, 177, 168, 0.12)" : "rgba(104, 116, 109, 0.10)";
+      ctx.fillRect(x, y, widthBlocked, h);
+      ctx.strokeStyle = state.theme === "dark" ? "rgba(166, 177, 168, 0.28)" : "rgba(104, 116, 109, 0.22)";
+      ctx.lineWidth = 0.7;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(x, y, widthBlocked, h);
+      ctx.clip();
+      for (let stripe = y - h; stripe < y + h; stripe += 7) {
+        ctx.beginPath();
+        ctx.moveTo(x, stripe);
+        ctx.lineTo(x + widthBlocked, stripe + widthBlocked * 0.35);
+        ctx.stroke();
+      }
+      ctx.restore();
+    });
+
+    activeResult.blocks.forEach(function drawBlock(block) {
+      const x = margin.left + block.day * columnWidth + 4;
+      const widthBlock = Math.max(5, columnWidth - 8);
+      const y = yForHour(block.startMin / 60);
+      const h = Math.max(7, yForHour(block.endMin / 60) - y - 1);
+      ctx.fillStyle = courseColor(block.courseId);
+      ctx.globalAlpha = 0.9;
+      roundedRect(ctx, x, y, widthBlock, h, Math.min(6, widthBlock / 3));
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      if (widthBlock > 30 && h >= 13) {
+        ctx.fillStyle = state.theme === "dark" ? "#101713" : "#FFFFFF";
+        ctx.textAlign = "left";
+        ctx.font = "800 11px " + family;
+        const label = fitText(ctx, block.topicName, widthBlock - 8);
+        if (label) {
+          ctx.fillText(label, x + 4, y + h / 2 + 1);
+        }
+      }
+    });
+
+    state.workspace.courses.forEach(function markExam(course) {
+      if (course.examDay > horizon) {
+        return;
+      }
+      const x = margin.left + course.examDay * columnWidth + 2;
+      const y = yForHour(course.examHour);
+      const color = courseColor(course.id);
+      ctx.fillStyle = color;
+      roundedRect(ctx, x, y - 3, Math.max(4, columnWidth - 4), 6, 3);
+      ctx.fill();
+      if (columnWidth > 40) {
+        ctx.font = "800 10px " + family;
+        ctx.textAlign = "left";
+        const label = fitText(ctx, "Exam: " + course.name, columnWidth - 8);
+        // Keep the label inside the plot; near the top it sits below the bar instead of on the header.
+        const labelY = y - 10 < margin.top + 6 ? y + 12 : y - 10;
+        const coveredByBlock = activeResult.blocks.some(function overlapsLabel(block) {
+          if (block.day !== course.examDay) {
+            return false;
+          }
+          const top = yForHour(block.startMin / 60);
+          const bottom = yForHour(block.endMin / 60);
+          return top < labelY + 7 && bottom > labelY - 7;
+        });
+        if (label && !coveredByBlock) {
+          ctx.fillText(label, x + 2, labelY);
+        }
+      }
+    });
+
+    ctx.fillStyle = ink;
+    ctx.textAlign = "left";
+    ctx.font = "800 11px " + family;
+    ctx.fillText("Daily load", 8, height - 34);
+    ctx.fillStyle = muted;
+    ctx.font = "700 10px " + family;
+    ctx.fillText("Colored bars mark exam start times; hatched bands are blocked commitments.", margin.left, height - 8);
+  }
+
+  function renderDayInspector() {
+    if (!activeResult) {
+      elements.dayInspector.innerHTML = "<strong>No valid plan yet.</strong> Correct the highlighted workspace entries to rebuild the schedule.";
+      return;
+    }
+    const day = Math.min(state.selectedDay, examHorizon());
+    state.selectedDay = day;
+    const blocks = activeResult.blocks.filter(function onDay(block) { return block.day === day; });
+    const exams = state.workspace.courses.filter(function examOnDay(course) { return course.examDay === day; });
+    const date = engine.dateForPlanDay(state.workspace.meta.startDate, day);
+    const examText = exams.length ? " Exams: " + exams.map(function examName(course) { return course.name; }).join(", ") + "." : "";
+    if (!blocks.length) {
+      elements.dayInspector.innerHTML = "<strong>Day " + day + ", " + escapeHtml(date) + ".</strong> No scheduled study blocks." + escapeHtml(examText);
+      return;
+    }
+    elements.dayInspector.innerHTML = "<strong>Day " + day + ", " + escapeHtml(date) + ".</strong>" + escapeHtml(examText) +
+      "<ul>" + blocks.map(function blockItem(block) {
+        return "<li><strong>" + escapeHtml(block.start + "-" + block.end) + "</strong> " +
+          escapeHtml(block.courseName) + ": " + escapeHtml(block.topicName) +
+          " <span>(" + block.minutes + " min, stability " + engine.round(block.stabilityAfter, 1) + " days)</span></li>";
+      }).join("") + "</ul>";
+  }
+
+  function drawLine(ctx, points, xFor, yFor, color, width, dashed) {
+    if (!points.length) {
+      return;
+    }
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    if (dashed) {
+      ctx.setLineDash([6, 5]);
+    }
+    ctx.beginPath();
+    points.forEach(function pointTo(point, index) {
+      const x = xFor(point.time);
+      const y = yFor(point.recall);
+      if (index === 0) {
+        ctx.moveTo(x, y);
+      } else {
+        ctx.lineTo(x, y);
+      }
+    });
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function curveSummaryLines(time, spacedCourses, cramName) {
+    const lines = ["Day " + engine.round(time, 2) + ": spaced vs " + cramName];
+    spacedCourses.slice(0, 4).forEach(function inspectCourse(course) {
+      const cramCourse = forecastCram.courses.find(function findCourse(item) { return item.id === course.id; });
+      const spacedRecall = recallAtTime(course.points, time);
+      const cramRecall = cramCourse ? recallAtTime(cramCourse.points, time) : null;
+      const shortName = course.name.length > 17 ? course.name.slice(0, 16) + "." : course.name;
+      lines.push(shortName + ": " + percent((spacedRecall || 0) * 100) + " vs " + percent((cramRecall || 0) * 100));
+    });
+    if (spacedCourses.length > 4) {
+      lines.push("+ " + (spacedCourses.length - 4) + " more courses");
+    }
+    return lines;
+  }
+
+  function drawRecallCurve() {
+    if (!activeResult || !forecastSpaced || !forecastCram) {
+      return;
+    }
+    const surface = setupCanvas(elements.curveCanvas);
+    const ctx = surface.ctx;
+    const width = surface.width;
+    const height = surface.height;
+    const family = getComputedStyle(document.body).fontFamily;
+    const endTime = Math.max(1, forecastSpaced.endTime, forecastCram.endTime);
+    const margin = { left: 52, right: 24, top: 40, bottom: 46 };
+    const plotWidth = width - margin.left - margin.right;
+    const plotHeight = height - margin.top - margin.bottom;
+    const cramName = strategyName("cram_last_minute");
+    elements.curveTitle.textContent = "Predicted Exam-Day Recall: Spaced Plan vs " + cramName;
+    elements.curveHint.textContent = "Solid: spaced plan. Dashed: " + cramName + ".";
+    const ink = cssVar("--ink");
+    const muted = cssVar("--muted");
+    const border = cssVar("--border");
+    const accent = cssVar("--accent");
+    ctx.fillStyle = cssVar("--card-warm");
+    ctx.fillRect(0, 0, width, height);
+
+    const selected = state.curveCourse;
+    const spacedCourses = forecastSpaced.courses.filter(function selectedCourse(course) {
+      return selected === "all" || course.id === selected;
+    });
+    function cramFor(courseId) {
+      return forecastCram.courses.find(function findCourse(item) { return item.id === courseId; });
+    }
+    let minRecall = 1;
+    spacedCourses.forEach(function scanCourse(course) {
+      const cramCourse = cramFor(course.id);
+      course.points.concat(cramCourse ? cramCourse.points : []).forEach(function scanPoint(point) {
+        minRecall = Math.min(minRecall, point.recall);
+      });
+    });
+    // Zoom the recall axis to the plotted range so a few points of difference stay visible.
+    const yMin = Math.max(0, Math.min(0.6, Math.floor((minRecall - 0.04) * 5) / 5));
+    curvePlotMetrics = {
+      left: margin.left,
+      right: width - margin.right,
+      top: margin.top,
+      bottom: margin.top + plotHeight,
+      endTime,
+      width,
+      height
+    };
+
+    function xFor(time) {
+      return margin.left + time / endTime * plotWidth;
+    }
+    function yFor(recall) {
+      return margin.top + (1 - (recall - yMin) / (1 - yMin)) * plotHeight;
+    }
+
+    ctx.font = "700 10px " + family;
+    for (let tick = 0; tick <= 4; tick += 1) {
+      const recall = yMin + (1 - yMin) * tick / 4;
+      const y = yFor(recall);
+      ctx.strokeStyle = border;
+      ctx.lineWidth = tick === 0 ? 1.2 : 0.7;
+      ctx.beginPath();
+      ctx.moveTo(margin.left, y);
+      ctx.lineTo(width - margin.right, y);
+      ctx.stroke();
+      ctx.fillStyle = muted;
+      ctx.textAlign = "right";
+      ctx.fillText(Math.round(recall * 100) + "%", margin.left - 8, y + 3);
+    }
+    const dayStep = Math.max(1, Math.ceil(endTime / 10));
+    for (let day = 0; day <= endTime + 1e-9; day += dayStep) {
+      const x = xFor(day);
+      ctx.strokeStyle = border;
+      ctx.lineWidth = 0.6;
+      ctx.beginPath();
+      ctx.moveTo(x, margin.top);
+      ctx.lineTo(x, margin.top + plotHeight);
+      ctx.stroke();
+      ctx.fillStyle = muted;
+      ctx.textAlign = "center";
+      ctx.fillText("D" + day, x, height - 24);
+    }
+
+    const placedLabels = [];
+    function placeLabel(text, x, y, align) {
+      // Skip a label that would collide with one already drawn (narrow screens, close exams).
+      const textWidth = ctx.measureText(text).width;
+      const left = align === "center" ? x - textWidth / 2 : (align === "right" ? x - textWidth : x);
+      const box = { left: left - 3, right: left + textWidth + 3, top: y - 9, bottom: y + 3 };
+      if (placedLabels.some(function collides(other) {
+        return box.left < other.right && other.left < box.right && box.top < other.bottom && other.top < box.bottom;
+      })) {
+        return;
+      }
+      placedLabels.push(box);
+      ctx.textAlign = align;
+      ctx.fillText(text, x, y);
+    }
+
+    spacedCourses.forEach(function drawCourse(course) {
+      const cramCourse = cramFor(course.id);
+      const color = courseColor(course.id);
+      if (cramCourse) {
+        drawLine(ctx, cramCourse.points, xFor, yFor, color, 1.7, true);
+      }
+      drawLine(ctx, course.points, xFor, yFor, color, selected === "all" ? 2.3 : 3.2, false);
+      const examX = xFor(course.examTime);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([2, 3]);
+      ctx.beginPath();
+      ctx.moveTo(examX, margin.top);
+      ctx.lineTo(examX, margin.top + plotHeight);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      if (cramCourse) {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(examX, yFor(cramCourse.examRecall), 4.5, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(examX, yFor(course.examRecall), 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.font = "800 10px " + family;
+      const courseLabel = fitText(ctx, course.name, 90) || course.name.slice(0, 3);
+      const halfLabel = ctx.measureText(courseLabel).width / 2;
+      placeLabel(courseLabel, Math.max(margin.left + halfLabel, Math.min(width - 4 - halfLabel, examX)), margin.top - 8, "center");
+      const nearRight = examX > width - margin.right - 40;
+      placeLabel(percent(course.examRecall * 100, 0), examX + (nearRight ? -8 : 8), yFor(course.examRecall) - 8, nearRight ? "right" : "left");
+    });
+
+    ctx.fillStyle = ink;
+    ctx.textAlign = "left";
+    ctx.font = "800 11px " + family;
+    let headline;
+    let shortHeadline;
+    if (selected === "all") {
+      headline = "Exam-day recall: " + percent(forecastSpaced.examReadinessPercent) + " spaced vs " + percent(forecastCram.examReadinessPercent) + " " + cramName;
+      shortHeadline = "Exam day: " + percent(forecastSpaced.examReadinessPercent) + " vs " + percent(forecastCram.examReadinessPercent);
+    } else if (spacedCourses.length) {
+      const cramCourse = cramFor(spacedCourses[0].id);
+      headline = spacedCourses[0].name + " on exam day: " + percent(spacedCourses[0].examRecall * 100) + " spaced vs " + percent((cramCourse ? cramCourse.examRecall : 0) * 100) + " " + cramName;
+      shortHeadline = "Exam day: " + percent(spacedCourses[0].examRecall * 100) + " vs " + percent((cramCourse ? cramCourse.examRecall : 0) * 100);
+    } else {
+      headline = "Exam-day recall";
+      shortHeadline = headline;
+    }
+    const headlineRoom = width - margin.left - margin.right;
+    ctx.fillText(ctx.measureText(headline).width <= headlineRoom ? headline : shortHeadline, margin.left, 16);
+
+    const targetGuide = spacedCourses.length ? spacedCourses.reduce(function sumTarget(sum, forecastCourse) {
+      const workspaceCourse = state.workspace.courses.find(function findCourse(item) { return item.id === forecastCourse.id; });
+      if (!workspaceCourse) {
+        return sum;
+      }
+      const topicWeightTotal = workspaceCourse.topics.reduce(function sumWeight(total, topic) { return total + topic.weight; }, 0);
+      const courseTarget = workspaceCourse.topics.reduce(function sumWeightedTarget(total, topic) {
+        return total + (topic.targetRecall == null ? workspaceCourse.targetRecall : topic.targetRecall) * topic.weight;
+      }, 0) / topicWeightTotal;
+      return sum + courseTarget * workspaceCourse.weight;
+    }, 0) / spacedCourses.reduce(function sumCourseWeight(sum, forecastCourse) {
+      const workspaceCourse = state.workspace.courses.find(function findCourse(item) { return item.id === forecastCourse.id; });
+      return sum + (workspaceCourse ? workspaceCourse.weight : 0);
+    }, 0) : 0.82;
+    if (targetGuide >= yMin) {
+      ctx.strokeStyle = accent;
+      ctx.setLineDash([3, 4]);
+      ctx.beginPath();
+      ctx.moveTo(margin.left, yFor(targetGuide));
+      ctx.lineTo(width - margin.right, yFor(targetGuide));
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = muted;
+      ctx.textAlign = "left";
+      ctx.font = "700 10px " + family;
+      ctx.fillText("Target " + percent(targetGuide * 100, 0), margin.left + 4, yFor(targetGuide) - 6);
+    }
+    elements.curveLegend.innerHTML = spacedCourses.map(function legendItem(course) {
+      const color = courseColor(course.id);
+      return "<span class='legend-item'><span class='legend-swatch' style='background:" + color + "'></span>" + escapeHtml(course.name) + "</span>";
+    }).join("");
+
+    if (curveHover && finiteTime(curveHover.time)) {
+      const time = Math.max(0, Math.min(endTime, curveHover.time));
+      const x = xFor(time);
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.1;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(x, margin.top);
+      ctx.lineTo(x, margin.top + plotHeight);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      spacedCourses.slice(0, 4).forEach(function markCourse(course) {
+        const cramCourse = cramFor(course.id);
+        const spacedRecall = recallAtTime(course.points, time);
+        const cramRecall = cramCourse ? recallAtTime(cramCourse.points, time) : null;
+        if (spacedRecall != null) {
+          ctx.fillStyle = courseColor(course.id);
+          ctx.beginPath();
+          ctx.arc(x, yFor(spacedRecall), 3.4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        if (cramRecall != null) {
+          ctx.strokeStyle = courseColor(course.id);
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.arc(x, yFor(cramRecall), 3.8, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      });
+      const lines = curveSummaryLines(time, spacedCourses, cramName);
+      const tooltipY = finiteTime(curveHover.y) ? curveHover.y : margin.top + plotHeight * 0.35;
+      drawCanvasTooltip(ctx, x, tooltipY, lines, width, height);
+      if (curveHover.fromKeyboard) {
+        elements.curveReadout.textContent = lines.join(". ");
+      }
+    }
+  }
+
+  function finiteTime(value) {
+    return typeof value === "number" && Number.isFinite(value);
+  }
+
+  function drawArrow(ctx, x1, y1, x2, y2, color) {
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    const bend = (y2 - y1) * 0.25;
+    ctx.bezierCurveTo(x1 + 18, y1 + bend, x2 - 18, y2 - bend, x2, y2);
+    ctx.stroke();
+    const angle = Math.atan2(y2 - y1, x2 - x1);
+    ctx.beginPath();
+    ctx.moveTo(x2, y2);
+    ctx.lineTo(x2 - 7 * Math.cos(angle - 0.45), y2 - 7 * Math.sin(angle - 0.45));
+    ctx.lineTo(x2 - 7 * Math.cos(angle + 0.45), y2 - 7 * Math.sin(angle + 0.45));
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  function drawPodMap() {
+    const surface = setupCanvas(elements.podCanvas);
+    const ctx = surface.ctx;
+    const width = surface.width;
+    const height = surface.height;
+    const ink = cssVar("--ink");
+    const muted = cssVar("--muted");
+    const border = cssVar("--border");
+    const primary = cssVar("--primary");
+    const accent = cssVar("--accent");
+    ctx.fillStyle = cssVar("--card-warm");
+    ctx.fillRect(0, 0, width, height);
+    podHitRegions = [];
+    const students = state.workspace.pod.students;
+    if (!students || students.length < 2) {
+      ctx.fillStyle = muted;
+      ctx.font = "800 15px " + getComputedStyle(document.body).fontFamily;
+      ctx.fillText("Add at least two classmates to reveal shared windows.", 26, 54);
+      ctx.font = "700 12px " + getComputedStyle(document.body).fontFamily;
+      ctx.fillText("The study pod preset includes a complete four-person example.", 26, 78);
+      elements.podMatchList.innerHTML = "";
+      return;
+    }
+
+    ctx.font = "800 11px " + getComputedStyle(document.body).fontFamily;
+    const maxLabelWidth = Math.max(60, Math.min(150, width * 0.24));
+    function fitLabel(text) {
+      const label = String(text);
+      if (ctx.measureText(label).width <= maxLabelWidth) {
+        return label;
+      }
+      let cut = label.length;
+      while (cut > 1 && ctx.measureText(label.slice(0, cut) + "...").width > maxLabelWidth) {
+        cut -= 1;
+      }
+      return label.slice(0, cut) + "...";
+    }
+    const labelWidth = students.reduce(function widest(widthSoFar, student) {
+      return Math.max(widthSoFar, ctx.measureText(fitLabel(student.name)).width);
+    }, ctx.measureText("Full pod").width);
+    const margin = { left: Math.ceil(labelWidth) + 20, right: 18, top: 38, bottom: 30 };
+    const gridWidth = width - margin.left - margin.right;
+    const dayWidth = gridWidth / 7;
+    const rowHeight = Math.min(44, (height - margin.top - margin.bottom - 34) / students.length);
+    const fullLaneY = margin.top + 4;
+    const firstRowY = margin.top + 36;
+
+    ctx.font = "800 10px " + getComputedStyle(document.body).fontFamily;
+    ctx.textAlign = "center";
+    for (let day = 0; day < 7; day += 1) {
+      const x = margin.left + day * dayWidth;
+      ctx.fillStyle = muted;
+      ctx.fillText(dayNames[day], x + dayWidth / 2, margin.top - 14);
+      ctx.strokeStyle = border;
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      ctx.moveTo(x, margin.top);
+      ctx.lineTo(x, height - margin.bottom);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = border;
+    ctx.beginPath();
+    ctx.moveTo(width - margin.right, margin.top);
+    ctx.lineTo(width - margin.right, height - margin.bottom);
+    ctx.stroke();
+
+    const allWindowMinutes = students.reduce(function collectWindowMinutes(minutes, student) {
+      student.freeWindows.forEach(function addWindow(window) {
+        minutes.push(Math.round(window.start * 60), Math.round(window.end * 60));
+      });
+      return minutes;
+    }, []);
+    const rawMinMinute = allWindowMinutes.length ? Math.min.apply(null, allWindowMinutes) : 0;
+    const rawMaxMinute = allWindowMinutes.length ? Math.max.apply(null, allWindowMinutes) : 1440;
+    const scaleMin = Math.max(0, Math.floor((rawMinMinute - 30) / 30) * 30);
+    const scaleMax = Math.min(1440, Math.max(scaleMin + 240, Math.ceil((rawMaxMinute + 30) / 30) * 30));
+    const scaleSpan = scaleMax - scaleMin;
+
+    function xForWeekly(day, minute) {
+      const scaledMinute = Math.max(scaleMin, Math.min(scaleMax, minute));
+      return margin.left + day * dayWidth + (scaledMinute - scaleMin) / scaleSpan * dayWidth;
+    }
+
+    ctx.fillStyle = ink;
+    ctx.textAlign = "left";
+    ctx.font = "800 10px " + getComputedStyle(document.body).fontFamily;
+    ctx.fillText("Full pod", 8, fullLaneY + 8);
+    if (podResult && podResult.fullIntersection.intervals.length) {
+      podResult.fullIntersection.intervals.forEach(function drawShared(interval) {
+        const x1 = xForWeekly(interval.day, interval.startMin);
+        const x2 = xForWeekly(interval.day, interval.endMin === 1440 ? 1439 : interval.endMin);
+        ctx.fillStyle = primary;
+        roundedRect(ctx, x1, fullLaneY, Math.max(3, x2 - x1), 15, 7);
+        ctx.fill();
+        podHitRegions.push({
+          x0: x1,
+          x1: x2,
+          y0: fullLaneY,
+          y1: fullLaneY + 15,
+          lines: ["Full pod overlap", dayNames[interval.day] + " " + minutesToTime(interval.startMin) + "-" + minutesToTime(interval.endMin), interval.minutes + " shared minutes"]
+        });
+      });
+    } else {
+      ctx.fillStyle = muted;
+      ctx.fillText("No full-pod overlap", margin.left + 4, fullLaneY + 8);
+    }
+
+    const rowY = new Map();
+    students.forEach(function drawStudent(student, index) {
+      const y = firstRowY + index * rowHeight;
+      rowY.set(student.id, y);
+      ctx.fillStyle = ink;
+      ctx.textAlign = "right";
+      ctx.font = "800 11px " + getComputedStyle(document.body).fontFamily;
+      ctx.fillText(fitLabel(student.name), margin.left - 10, y + rowHeight / 2);
+      ctx.strokeStyle = border;
+      ctx.lineWidth = 0.7;
+      ctx.beginPath();
+      ctx.moveTo(margin.left, y + rowHeight);
+      ctx.lineTo(width - margin.right, y + rowHeight);
+      ctx.stroke();
+      student.freeWindows.forEach(function drawWindow(window) {
+        const startMin = Math.round(window.start * 60);
+        const endMin = Math.round(window.end * 60);
+        const x1 = xForWeekly(window.day, startMin);
+        const x2 = xForWeekly(window.day, endMin);
+        const heightInset = Math.max(12, rowHeight - 15);
+        ctx.fillStyle = index % 2 ? "rgba(62, 99, 140, 0.24)" : "rgba(30, 58, 47, 0.22)";
+        roundedRect(ctx, x1, y + 7, Math.max(3, x2 - x1), heightInset, 6);
+        ctx.fill();
+        podHitRegions.push({
+          x0: x1,
+          x1: x2,
+          y0: y + 7,
+          y1: y + 7 + heightInset,
+          lines: [student.name + " free window", dayNames[window.day] + " " + minutesToTime(startMin) + "-" + minutesToTime(endMin), Math.max(0, endMin - startMin) + " available minutes"]
+        });
+      });
+    });
+
+    if (podResult) {
+      podResult.matches.forEach(function drawMatch(match, index) {
+        const teacherY = rowY.get(match.teacherId);
+        const learnerY = rowY.get(match.learnerId);
+        if (teacherY == null || learnerY == null) {
+          return;
+        }
+        const x = xForWeekly(match.day, match.startMin + match.minutes / 2);
+        const palette = coursePalettes[state.theme] || coursePalettes.light;
+        const color = palette[index % palette.length];
+        const laneStep = Math.min(13, dayWidth * 0.11);
+        const laneOffset = ((index % 5) - 2) * laneStep;
+        const arrowX1 = x + laneOffset * 0.3;
+        const arrowX2 = x + 10 + laneOffset;
+        drawArrow(ctx, arrowX1, teacherY + rowHeight / 2, arrowX2, learnerY + rowHeight / 2, color);
+        podHitRegions.push({
+          x0: Math.min(arrowX1, arrowX2) - 12,
+          x1: Math.max(arrowX1, arrowX2) + 12,
+          y0: Math.min(teacherY, learnerY) + 2,
+          y1: Math.max(teacherY, learnerY) + rowHeight - 2,
+          lines: [match.topic + " peer teaching", dayNames[match.day] + " " + match.start + "-" + match.end, match.teacherName + " teaches " + match.learnerName + " (+" + engine.round(match.masteryLift, 1) + " lift)"]
+        });
+        ctx.fillStyle = color;
+        ctx.textAlign = "center";
+        const labelY = (teacherY + learnerY) / 2 + rowHeight / 2 + (index % 2 === 0 ? -5 : 5);
+        const labelX = x + 5 + laneOffset;
+        ctx.beginPath();
+        ctx.arc(labelX, labelY, 8.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#FFFFFF";
+        ctx.font = "800 10px " + getComputedStyle(document.body).fontFamily;
+        ctx.fillText(String(index + 1), labelX, labelY + 3.5);
+      });
+    }
+
+    ctx.fillStyle = muted;
+    ctx.textAlign = "left";
+    ctx.font = "700 11px " + getComputedStyle(document.body).fontFamily;
+    const summary = podResult ? podResult.matches.length + " teaching sessions, " + podResult.totalMasteryLift + " mastery-lift points" : "No balanced matches yet";
+    const timeScale = "time scale " + minutesToTime(scaleMin) + "-" + minutesToTime(scaleMax);
+    ctx.fillText(fitText(ctx, summary + "; " + timeScale, width - margin.left - 8) || summary, margin.left, height - 11);
+    if (podHover) {
+      drawCanvasTooltip(ctx, podHover.x, podHover.y, podHover.lines, width, height);
+    }
+    if (!podResult || !podResult.matches.length) {
+      elements.podMatchList.innerHTML = "<p>No reciprocal peer-teaching sessions fit the current roster yet.</p>";
+    } else {
+      elements.podMatchList.innerHTML = "<ol>" + podResult.matches.map(function matchItem(match) {
+        return "<li><strong>" + escapeHtml(dayNames[match.day] + " " + match.start + "-" + match.end) + "</strong> " +
+          escapeHtml(match.teacherName) + " teaches " + escapeHtml(match.learnerName) +
+          " <span>" + escapeHtml(match.topic) + " (+" + engine.round(match.masteryLift, 1) + " lift)</span></li>";
+      }).join("") + "</ol>";
+    }
+  }
+
+  function makeUniqueId(base, existing) {
+    let candidate = base;
+    let index = 2;
+    while (existing.has(candidate)) {
+      candidate = base + "_" + index;
+      index += 1;
+    }
+    return candidate;
+  }
+
+  function renderCourseEditor() {
+    elements.courseEditor.innerHTML = state.workspace.courses.map(function courseHtml(course, courseIndex) {
+      const topics = course.topics.map(function topicHtml(topic, topicIndex) {
+        return "<div class='topic-row' data-course-index='" + courseIndex + "' data-topic-index='" + topicIndex + "'>" +
+          "<label class='editor-field'>Topic<input type='text' data-topic-field='name' value='" + escapeHtml(topic.name) + "'></label>" +
+          "<label class='editor-field'>Difficulty (1-10)<input type='number' min='1' max='10' step='0.5' data-topic-field='difficulty' value='" + topic.difficulty + "'></label>" +
+          "<label class='editor-field'>Current familiarity (stability days)<input type='number' min='0.05' max='120' step='0.1' data-topic-field='stability' value='" + topic.stability + "'></label>" +
+          "<label class='editor-field'>Weight<input type='number' min='0.2' max='20' step='0.1' data-topic-field='weight' value='" + topic.weight + "'></label>" +
+          "<label class='editor-field'>Target recall<input type='number' min='0.1' max='1' step='0.01' data-topic-field='targetRecall' value='" + (topic.targetRecall == null ? course.targetRecall : topic.targetRecall) + "'></label>" +
+          "<label class='editor-field'>Days since last studied<input type='number' min='0' max='30' step='1' data-topic-field='daysSince' value='" + (topic.lastReviewDay ? 0 - topic.lastReviewDay : 0) + "'></label>" +
+          "<button type='button' class='small-button' data-action='remove-topic'>Remove</button>" +
+          "</div>";
+      }).join("");
+      return "<article class='course-card' data-course-index='" + courseIndex + "'>" +
+        "<header><h3>" + escapeHtml(course.name) + "</h3><button type='button' class='small-button danger-button' data-action='remove-course'>Remove</button></header>" +
+        "<div class='inline-form-grid'>" +
+        "<label class='editor-field wide-field'>Course name<input type='text' data-course-field='name' value='" + escapeHtml(course.name) + "'></label>" +
+        "<label class='editor-field'>Exam day<input type='number' min='1' max='21' step='1' data-course-field='examDay' value='" + course.examDay + "'></label>" +
+        "<label class='editor-field'>Exam hour<input type='number' min='0' max='23.5' step='0.5' data-course-field='examHour' value='" + course.examHour + "'></label>" +
+        "<label class='editor-field'>Weight<input type='number' min='0.1' max='100' step='0.05' data-course-field='weight' value='" + course.weight + "'></label>" +
+        "<label class='editor-field'>Target<input type='number' min='0.1' max='1' step='0.01' data-course-field='targetRecall' value='" + course.targetRecall + "'></label>" +
+        "</div>" + topics +
+        "<div class='action-row compact-actions'><button type='button' class='small-button' data-action='add-topic'>Add topic</button></div>" +
+        "</article>";
+    }).join("");
+  }
+
+  function minutesToTime(minutes) {
+    return minutes === 1440 ? "24:00" : engine.hourLabel(minutes);
+  }
+
+  function formatPodWindows(windows) {
+    return (windows || []).map(function formatWindow(window) {
+      return window.day + " " + minutesToTime(Math.round(window.start * 60)) + "-" + minutesToTime(Math.round(window.end * 60));
+    }).join("; ");
+  }
+
+  function podTopicNames() {
+    const names = new Set();
+    state.workspace.courses.forEach(function addCourse(course) { names.add(course.name); });
+    state.workspace.pod.students.forEach(function addStudent(student) {
+      Object.keys(student.confidence || {}).forEach(function addTopic(topic) { names.add(topic); });
+    });
+    return Array.from(names).sort(function byName(a, b) { return a.localeCompare(b); });
+  }
+
+  function confidenceRowHtml(topic, level) {
+    return "<div class='confidence-row'>" +
+      "<label class='editor-field'>Topic<input type='text' list='pod-topic-options' autocomplete='off' data-confidence-field='topic' value='" + escapeHtml(topic) + "'></label>" +
+      "<label class='editor-field'>Confidence 1-5<input type='number' min='1' max='5' step='0.5' data-confidence-field='level' value='" + escapeHtml(level) + "'></label>" +
+      "<button type='button' class='small-button' data-pod-action='remove-confidence' aria-label='Remove topic " + escapeHtml(topic) + "'>Remove</button>" +
+      "</div>";
+  }
+
+  function readConfidenceRows(card) {
+    // Null prototype: a typed topic such as __proto__ becomes a plain key that validation rejects.
+    const output = Object.create(null);
+    card.querySelectorAll(".confidence-row").forEach(function readRow(row) {
+      const topic = row.querySelector("[data-confidence-field='topic']").value.trim();
+      const level = Number(row.querySelector("[data-confidence-field='level']").value);
+      if (topic) {
+        output[topic] = level;
+      }
+    });
+    return output;
+  }
+
+  function renderPodEditor() {
+    // The editor is rebuilt from the model, so any unparsed draft text is gone with it.
+    podDraftErrors = {};
+    const students = state.workspace.pod.students;
+    elements.podTopicOptions.innerHTML = podTopicNames().map(function optionFor(name) {
+      return "<option value='" + escapeHtml(name) + "'></option>";
+    }).join("");
+    if (!students.length) {
+      elements.podEditor.innerHTML = "<div class='student-card'><strong>No roster yet.</strong><p class='editor-help'>Add two to six classmates, or load the four-person study pod preset.</p></div>";
+      return;
+    }
+    elements.podEditor.innerHTML = students.map(function studentHtml(student, studentIndex) {
+      const confidence = student.confidence || {};
+      const rows = Object.keys(confidence).sort().map(function rowFor(topic) {
+        return confidenceRowHtml(topic, confidence[topic]);
+      }).join("");
+      return "<article class='student-card' data-student-index='" + studentIndex + "'>" +
+        "<header><h3>" + escapeHtml(student.name) + "</h3><button type='button' class='small-button danger-button' data-pod-action='remove-student'>Remove</button></header>" +
+        "<div class='inline-form-grid'>" +
+        "<label class='editor-field wide-field'>Name<input type='text' data-student-field='name' value='" + escapeHtml(student.name) + "'></label>" +
+        "<label class='editor-field wide-field'>Free windows<input type='text' data-student-field='freeWindows' value='" + escapeHtml(formatPodWindows(student.freeWindows)) + "'></label>" +
+        "</div>" +
+        "<div class='confidence-list'>" + rows + "</div>" +
+        "<div class='action-row compact-actions'><button type='button' class='small-button' data-pod-action='add-confidence'>Add topic</button></div>" +
+        "</article>";
+    }).join("");
+  }
+
+  function numericInputValue(value, fallback) {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : fallback;
+  }
+
+  function updateCourseField(target) {
+    const card = target.closest("[data-course-index]");
+    if (!card) {
+      return;
+    }
+    const courseIndex = Number(card.dataset.courseIndex);
+    const course = state.workspace.courses[courseIndex];
+    if (!course) {
+      return;
+    }
+    if (target.dataset.courseField) {
+      const field = target.dataset.courseField;
+      course[field] = target.type === "number" ? numericInputValue(target.value, course[field]) : target.value;
+      scheduleRecompute();
+      return;
+    }
+    if (target.dataset.topicField) {
+      const row = target.closest("[data-topic-index]");
+      const topicIndex = Number(row.dataset.topicIndex);
+      const topic = course.topics[topicIndex];
+      if (!topic) {
+        return;
+      }
+      const field = target.dataset.topicField;
+      if (field === "daysSince") {
+        const days = numericInputValue(target.value, topic.lastReviewDay ? 0 - topic.lastReviewDay : 0);
+        topic.lastReviewDay = days === 0 ? 0 : 0 - days;
+      } else {
+        topic[field] = target.type === "number" ? numericInputValue(target.value, topic[field]) : target.value;
+      }
+      scheduleRecompute();
+    }
+  }
+
+  function handleCourseAction(button) {
+    const card = button.closest("[data-course-index]");
+    const courseIndex = card ? Number(card.dataset.courseIndex) : -1;
+    const course = state.workspace.courses[courseIndex];
+    const action = button.dataset.action;
+    if (!course) {
+      return;
+    }
+    if (action === "add-topic") {
+      const ids = new Set(course.topics.map(function pickId(topic) { return topic.id; }));
+      course.topics.push({
+        id: makeUniqueId("topic", ids),
+        name: "New topic",
+        difficulty: 6,
+        stability: 1.5,
+        weight: 1,
+        lastReviewDay: 0
+      });
+      renderCourseEditor();
+      scheduleRecompute();
+    } else if (action === "remove-topic") {
+      const row = button.closest("[data-topic-index]");
+      const topicIndex = Number(row.dataset.topicIndex);
+      course.topics.splice(topicIndex, 1);
+      renderCourseEditor();
+      scheduleRecompute();
+    } else if (action === "remove-course") {
+      if (window.confirm("Remove " + course.name + " from this workspace?")) {
+        state.workspace.courses.splice(courseIndex, 1);
+        renderCourseEditor();
+        scheduleRecompute();
+      }
+    }
+  }
+
+  function updateStudentField(target) {
+    const card = target.closest("[data-student-index]");
+    if (!card) {
+      return;
+    }
+    const studentIndex = Number(card.dataset.studentIndex);
+    const student = state.workspace.pod.students[studentIndex];
+    if (!student) {
+      return;
+    }
+    if (target.dataset.confidenceField) {
+      student.confidence = readConfidenceRows(card);
+      scheduleRecompute();
+      return;
+    }
+    const field = target.dataset.studentField;
+    if (field === "name") {
+      student.name = target.value;
+    } else if (field === "freeWindows") {
+      // A malformed segment such as "1 16:15-18:" is reported, never silently dropped; the
+      // model keeps its last good windows and nothing is saved until the text parses.
+      const parsed = engine.parsePodWindowsText(target.value);
+      if (parsed.valid) {
+        delete podDraftErrors[studentIndex];
+        student.freeWindows = parsed.windows;
+        target.removeAttribute("aria-invalid");
+      } else {
+        podDraftErrors[studentIndex] = parsed.errors;
+        target.setAttribute("aria-invalid", "true");
+      }
+    }
+    scheduleRecompute();
+  }
+
+  function downloadText(filename, text, type) {
+    const blob = new Blob([text], { type: type || "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(function revoke() { URL.revokeObjectURL(url); }, 200);
+  }
+
+  function markdownForActivePlan() {
+    return activeResult ? engine.exportMarkdownBrief(activeResult, podResult) : "";
+  }
+
+  function renderPrintBrief() {
+    if (!activeResult) {
+      elements.printBrief.innerHTML = "";
+      return;
+    }
+    const metrics = [
+      ["Weakest topic", percent(activeResult.metrics.worstTopicRecallPercent)],
+      ["Exam-day recall", percent(activeResult.metrics.examRecallPercent)],
+      ["Study", activeResult.metrics.totalMinutes + " min"],
+      ["Daily balance", percent(activeResult.metrics.jainFairness * 100, 0) + ", peak " + activeResult.metrics.peakDailyMinutes + " min"],
+      ["Sleep protected", sleepHours(activeResult.metrics) + ", " + sleepDetail(activeResult.metrics).toLowerCase()]
+    ];
+    const courseRows = activeResult.courseOutcomes.map(function courseRow(course) {
+      return "<tr><td>" + escapeHtml(course.name) + "</td><td>Day " + course.examDay + "</td><td>" + percent(course.recallPercent) + "</td><td>" + percent(course.targetRecall * 100, 0) + "</td></tr>";
+    }).join("");
+    const blocksByDay = new Map();
+    activeResult.blocks.forEach(function groupBlock(block) {
+      if (!blocksByDay.has(block.day)) {
+        blocksByDay.set(block.day, []);
+      }
+      blocksByDay.get(block.day).push(block);
+    });
+    const blockRows = Array.from(blocksByDay.keys()).sort(function byDay(a, b) { return a - b; }).map(function dayRow(day) {
+      const plan = blocksByDay.get(day).map(function blockText(block) {
+        return escapeHtml(block.start + "-" + block.end + " " + block.courseName + ": " + block.topicName);
+      }).join("; ");
+      return "<tr><td>" + engine.dateForPlanDay(state.workspace.meta.startDate, day) + "</td><td>Day " + day + "</td><td>" + plan + "</td></tr>";
+    }).join("");
+    const podPrint = podResult && podResult.matches.length ? "<h2>Peer teaching</h2><p>" + podResult.matches.map(function matchText(match) {
+      return escapeHtml(dayNames[match.day] + " " + match.start + " " + match.teacherName + " teaches " + match.learnerName + " " + match.topic);
+    }).join("; ") + "</p>" : "";
+    elements.printBrief.innerHTML = "<h1>ExamBridge Study Brief</h1>" +
+      "<div><strong>" + escapeHtml(state.workspace.meta.name || "Finals week") + "</strong> | " + escapeHtml(strategyName(state.strategy)) + " | Start " + escapeHtml(state.workspace.meta.startDate) + "</div>" +
+      "<div class='print-metrics'>" + metrics.map(function metricHtml(item) {
+        return "<div class='print-metric'><strong>" + item[1] + "</strong><br>" + item[0] + "</div>";
+      }).join("") + "</div>" +
+      "<h2>Course forecast</h2><table><thead><tr><th>Course</th><th>Exam</th><th>Recall</th><th>Target</th></tr></thead><tbody>" + courseRows + "</tbody></table>" +
+      podPrint +
+      "<h2>Study blocks</h2><table><thead><tr><th>Date</th><th>Day</th><th>Focused plan</th></tr></thead><tbody>" + blockRows + "</tbody></table>";
+  }
+
+  function attachEvents() {
+    elements.presetSelect.addEventListener("change", function onPreset() {
+      state.presetId = elements.presetSelect.value;
+      state.workspace = defaultWorkspace();
+      state.selectedDay = 0;
+      state.curveCourse = "all";
+      markUserEdit();
+      renderCourseEditor();
+      renderPodEditor();
+      recompute(false);
+    });
+    elements.strategyButtons.forEach(function eachStrategy(button) {
+      button.addEventListener("click", function onStrategy() {
+        state.strategy = button.dataset.strategy;
+        activeResult = resultForStrategy(state.strategy);
+        syncControlValues();
+        renderMetrics();
+        renderComparison();
+        drawTimeline();
+        drawRecallCurve();
+        drawPodMap();
+        renderDayInspector();
+        renderPrintBrief();
+        persistState();
+      });
+    });
+    elements.dailyCap.addEventListener("input", function onCap() {
+      state.workspace.settings.maxDailyStudyMinutes = Number(elements.dailyCap.value);
+      elements.capValue.textContent = elements.dailyCap.value + " min";
+      scheduleRecompute();
+    });
+    elements.sleepGuard.addEventListener("input", function onSleep() {
+      state.workspace.settings.sleepGuardHours = Number(elements.sleepGuard.value);
+      elements.sleepValue.textContent = elements.sleepGuard.value + " h";
+      scheduleRecompute();
+    });
+    elements.blockMinutes.addEventListener("change", function onBlockMinutes() {
+      state.workspace.settings.blockMinutes = Number(elements.blockMinutes.value);
+      scheduleRecompute();
+    });
+    elements.curveCourseSelect.addEventListener("change", function onCurveCourse() {
+      state.curveCourse = elements.curveCourseSelect.value;
+      drawRecallCurve();
+      persistState();
+    });
+    function inspectCurve(event) {
+      if (!curvePlotMetrics || !activeResult) {
+        return;
+      }
+      const point = canvasPoint(elements.curveCanvas, event);
+      const inside = point.x >= curvePlotMetrics.left && point.x <= curvePlotMetrics.right && point.y >= curvePlotMetrics.top && point.y <= curvePlotMetrics.bottom;
+      curveHover = inside ? {
+        time: (point.x - curvePlotMetrics.left) / (curvePlotMetrics.right - curvePlotMetrics.left) * curvePlotMetrics.endTime,
+        y: point.y,
+        fromKeyboard: false
+      } : null;
+      drawRecallCurve();
+    }
+    elements.curveCanvas.addEventListener("mousemove", inspectCurve);
+    elements.curveCanvas.addEventListener("click", inspectCurve);
+    elements.curveCanvas.addEventListener("mouseleave", function clearCurveHover() {
+      if (curveHover && curveHover.fromKeyboard) {
+        return;
+      }
+      curveHover = null;
+      drawRecallCurve();
+    });
+    elements.curveCanvas.addEventListener("keydown", function onCurveKey(event) {
+      if (!curvePlotMetrics || !["ArrowLeft", "ArrowRight", "Home", "End", "Escape"].includes(event.key)) {
+        return;
+      }
+      event.preventDefault();
+      if (event.key === "Escape") {
+        curveHover = null;
+        elements.curveReadout.textContent = "";
+        drawRecallCurve();
+        return;
+      }
+      const endTime = curvePlotMetrics.endTime;
+      const step = event.shiftKey ? 1 : 0.25;
+      let time = curveHover && finiteTime(curveHover.time) ? curveHover.time : -step;
+      if (event.key === "Home") {
+        time = 0;
+      } else if (event.key === "End") {
+        time = endTime;
+      } else {
+        time += event.key === "ArrowRight" ? step : -step;
+      }
+      curveHover = { time: Math.max(0, Math.min(endTime, time)), y: null, fromKeyboard: true };
+      drawRecallCurve();
+    });
+    elements.curveCanvas.addEventListener("blur", function clearCurveFocus() {
+      if (curveHover && curveHover.fromKeyboard) {
+        curveHover = null;
+        drawRecallCurve();
+      }
+    });
+    function inspectPodMap(event) {
+      const point = canvasPoint(elements.podCanvas, event);
+      const hit = podHitRegions.slice().reverse().find(function findHit(region) {
+        return point.x >= region.x0 && point.x <= region.x1 && point.y >= region.y0 && point.y <= region.y1;
+      });
+      podFocusIndex = -1;
+      podHover = hit ? { x: point.x, y: point.y, lines: hit.lines } : null;
+      elements.podCanvas.style.cursor = hit ? "pointer" : "default";
+      drawPodMap();
+    }
+    elements.podCanvas.addEventListener("mousemove", inspectPodMap);
+    elements.podCanvas.addEventListener("click", inspectPodMap);
+    elements.podCanvas.addEventListener("mouseleave", function clearPodHover() {
+      if (podFocusIndex >= 0) {
+        return;
+      }
+      podHover = null;
+      elements.podCanvas.style.cursor = "default";
+      drawPodMap();
+    });
+    elements.podCanvas.addEventListener("keydown", function onPodKey(event) {
+      if (!["ArrowLeft", "ArrowRight", "Home", "End", "Escape"].includes(event.key) || !podHitRegions.length) {
+        return;
+      }
+      event.preventDefault();
+      if (event.key === "Escape") {
+        podFocusIndex = -1;
+        podHover = null;
+        elements.podReadout.textContent = "";
+        drawPodMap();
+        return;
+      }
+      const last = podHitRegions.length - 1;
+      if (event.key === "Home") {
+        podFocusIndex = 0;
+      } else if (event.key === "End") {
+        podFocusIndex = last;
+      } else if (event.key === "ArrowRight") {
+        podFocusIndex = podFocusIndex >= last ? 0 : podFocusIndex + 1;
+      } else {
+        podFocusIndex = podFocusIndex <= 0 ? last : podFocusIndex - 1;
+      }
+      const region = podHitRegions[podFocusIndex];
+      podHover = { x: (region.x0 + region.x1) / 2, y: (region.y0 + region.y1) / 2, lines: region.lines };
+      elements.podReadout.textContent = region.lines.join(". ");
+      drawPodMap();
+    });
+    elements.podCanvas.addEventListener("blur", function clearPodFocus() {
+      if (podFocusIndex >= 0) {
+        podFocusIndex = -1;
+        podHover = null;
+        drawPodMap();
+      }
+    });
+    elements.themeToggle.addEventListener("click", function onTheme() {
+      state.theme = state.theme === "dark" ? "light" : "dark";
+      applyTheme();
+      drawTimeline();
+      drawRecallCurve();
+      drawPodMap();
+      persistState();
+    });
+    elements.timelineCanvas.addEventListener("click", function onTimelineClick(event) {
+      const x = canvasPoint(elements.timelineCanvas, event).x;
+      const region = timelineRegions.find(function findRegion(item) { return x >= item.x0 && x <= item.x1; });
+      if (region) {
+        state.selectedDay = region.day;
+        drawTimeline();
+        renderDayInspector();
+      }
+    });
+    elements.timelineCanvas.addEventListener("keydown", function onTimelineKey(event) {
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
+        return;
+      }
+      event.preventDefault();
+      const direction = event.key === "ArrowRight" ? 1 : -1;
+      state.selectedDay = Math.max(0, Math.min(examHorizon(), state.selectedDay + direction));
+      drawTimeline();
+      renderDayInspector();
+    });
+    elements.addCourseButton.addEventListener("click", function onAddCourse() {
+      const ids = new Set(state.workspace.courses.map(function pickId(course) { return course.id; }));
+      state.workspace.courses.push({
+        id: makeUniqueId("course", ids),
+        name: "New course",
+        examDay: Math.min(21, examHorizon() + 1),
+        examHour: state.workspace.settings.examHour,
+        weight: 1,
+        targetRecall: 0.8,
+        topics: [{ id: "topic_1", name: "Core topic", difficulty: 6, stability: 1.5, weight: 1, lastReviewDay: 0 }]
+      });
+      renderCourseEditor();
+      scheduleRecompute();
+    });
+    elements.courseEditor.addEventListener("input", function onCourseInput(event) {
+      updateCourseField(event.target);
+    });
+    elements.courseEditor.addEventListener("click", function onCourseClick(event) {
+      if (event.target.matches("button[data-action]")) {
+        handleCourseAction(event.target);
+      }
+    });
+    elements.addStudentButton.addEventListener("click", function onAddStudent() {
+      const students = state.workspace.pod.students;
+      if (students.length >= 6) {
+        return;
+      }
+      const ids = new Set(students.map(function pickId(student) { return student.id; }));
+      const additions = students.length === 0 ? Math.min(2, 6 - students.length) : 1;
+      for (let index = 0; index < additions; index += 1) {
+        const id = makeUniqueId("student", ids);
+        ids.add(id);
+        students.push({
+          id,
+          name: "New classmate " + (students.length + 1),
+          freeWindows: [{ day: 1, start: 16, end: 18 }],
+          confidence: { [podTopicNames()[0] || "Calculus"]: 3 }
+        });
+      }
+      renderPodEditor();
+      scheduleRecompute();
+    });
+    elements.podEditor.addEventListener("input", function onPodInput(event) {
+      updateStudentField(event.target);
+    });
+    elements.podEditor.addEventListener("click", function onPodClick(event) {
+      const action = event.target.closest("button[data-pod-action]");
+      if (!action) {
+        return;
+      }
+      const card = action.closest("[data-student-index]");
+      const index = Number(card.dataset.studentIndex);
+      const student = state.workspace.pod.students[index];
+      if (!student) {
+        return;
+      }
+      if (action.dataset.podAction === "add-confidence") {
+        const current = readConfidenceRows(card);
+        const nextTopic = podTopicNames().find(function unused(name) { return !Object.prototype.hasOwnProperty.call(current, name); }) || "New topic";
+        current[nextTopic] = 3;
+        student.confidence = current;
+        renderPodEditor();
+        scheduleRecompute();
+        return;
+      }
+      if (action.dataset.podAction === "remove-confidence") {
+        action.closest(".confidence-row").remove();
+        student.confidence = readConfidenceRows(card);
+        renderPodEditor();
+        scheduleRecompute();
+        return;
+      }
+      if (action.dataset.podAction === "remove-student" && window.confirm("Remove " + student.name + " from the study pod?")) {
+        state.workspace.pod.students.splice(index, 1);
+        renderPodEditor();
+        scheduleRecompute();
+      }
+    });
+    elements.exportJsonButton.addEventListener("click", function onExportJson() {
+      const validation = engine.validateWorkspace(state.workspace);
+      elements.jsonIo.value = validation.valid ? engine.exportWorkspaceJSON(validation.workspace) : JSON.stringify(state.workspace, null, 2);
+      elements.jsonIo.focus();
+      elements.jsonIo.select();
+    });
+    elements.importJsonButton.addEventListener("click", function onImportJson() {
+      const imported = engine.importWorkspaceJSON(elements.jsonIo.value);
+      if (!imported.valid) {
+        renderValidation(imported.errors);
+        return;
+      }
+      state.workspace = imported.workspace;
+      state.presetId = typeof state.workspace.meta.presetId === "string" && presets.factories[state.workspace.meta.presetId] ? state.workspace.meta.presetId : state.presetId;
+      markUserEdit();
+      renderCourseEditor();
+      renderPodEditor();
+      recompute(false);
+    });
+    elements.chooseJsonFileButton.addEventListener("click", function chooseFile() {
+      elements.jsonFileInput.click();
+    });
+    elements.jsonFileInput.addEventListener("change", function onFile() {
+      const file = elements.jsonFileInput.files && elements.jsonFileInput.files[0];
+      if (!file) {
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = function loaded() {
+        elements.jsonIo.value = String(reader.result || "");
+        elements.importJsonButton.click();
+      };
+      reader.readAsText(file);
+      elements.jsonFileInput.value = "";
+    });
+    elements.downloadJsonButton.addEventListener("click", function onDownloadJson() {
+      elements.exportJsonButton.click();
+      downloadText("exambridge-workspace.json", elements.jsonIo.value, "application/json;charset=utf-8");
+    });
+    elements.downloadCsvButton.addEventListener("click", function onCsv() {
+      if (activeResult) {
+        downloadText("exambridge-schedule.csv", engine.exportScheduleCSV(activeResult), "text/csv;charset=utf-8");
+      }
+    });
+    elements.downloadIcsButton.addEventListener("click", function onIcs() {
+      if (activeResult) {
+        downloadText("exambridge-study-plan.ics", engine.exportScheduleICS(activeResult, { utc: false }), "text/calendar;charset=utf-8");
+      }
+    });
+    elements.downloadMarkdownButton.addEventListener("click", function onMarkdown() {
+      if (activeResult) {
+        downloadText("exambridge-study-brief.md", markdownForActivePlan(), "text/markdown;charset=utf-8");
+      }
+    });
+    elements.copyMarkdownButton.addEventListener("click", function onCopyMarkdown() {
+      const markdown = markdownForActivePlan();
+      if (!markdown) {
+        return;
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(markdown).then(function copied() {
+          elements.copyMarkdownButton.textContent = "Brief copied";
+          window.setTimeout(function restore() { elements.copyMarkdownButton.textContent = "Copy brief"; }, 1200);
+        });
+      } else {
+        elements.jsonIo.value = markdown;
+        elements.jsonIo.focus();
+        elements.jsonIo.select();
+      }
+    });
+    elements.resetButton.addEventListener("click", function onReset() {
+      if (!window.confirm("Reset the planner, local autosave, courses, and pod roster?")) {
+        return;
+      }
+      localStorage.removeItem(STORAGE_KEY);
+      state.presetId = DEFAULT_PRESET_ID;
+      state.strategy = "spaced_optimal";
+      state.selectedDay = 0;
+      state.curveCourse = "all";
+      state.workspace = defaultWorkspace();
+      lastValidWorkspace = null;
+      storageLocked = false;
+      storageWarning = "";
+      pendingUserEdit = false;
+      elements.jsonIo.value = "";
+      renderCourseEditor();
+      renderPodEditor();
+      recompute(false);
+    });
+    elements.printButton.addEventListener("click", function onPrint() {
+      renderPrintBrief();
+      window.print();
+    });
+    window.addEventListener("resize", function onResize() {
+      window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(function redraw() {
+        drawTimeline();
+        drawRecallCurve();
+        drawPodMap();
+      }, 120);
+    });
+  }
+
+  initializePresetOptions();
+  loadStoredState();
+  applyTheme();
+  attachEvents();
+  renderCourseEditor();
+  renderPodEditor();
+  recompute(false);
+
+  if ("serviceWorker" in navigator && window.location.protocol !== "file:") {
+    window.addEventListener("load", function registerServiceWorker() {
+      navigator.serviceWorker.register("sw.js").catch(function swallowRegistrationError() {
+        return undefined;
+      });
+    });
+  }
+})();
