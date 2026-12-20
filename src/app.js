@@ -18,7 +18,7 @@
     equal_time: "equal"
   };
   const coursePalettes = {
-    light: ["#1E3A2F", "#C85A32", "#B8872B", "#3E638C", "#76506F", "#357B70", "#7B4E9E", "#A65046"],
+    light: ["#1E3A2F", "#B64E2A", "#8A651D", "#3E638C", "#76506F", "#357B70", "#7B4E9E", "#A65046"],
     dark: ["#A8CDB4", "#E28A62", "#D8AD55", "#86A9D0", "#BC94B5", "#78B9AE", "#B7A0E5", "#E09386"]
   };
   const dayNames = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -69,6 +69,7 @@
     dayInspector: document.getElementById("day-inspector"),
     comparisonBody: document.querySelector("#comparison-table tbody"),
     comparisonCaption: document.getElementById("comparison-caption"),
+    comparisonCards: document.getElementById("comparison-cards"),
     courseEditor: document.getElementById("course-editor"),
     podEditor: document.getElementById("pod-editor"),
     courseSummary: document.getElementById("course-summary"),
@@ -80,6 +81,8 @@
     downloadCsvButton: document.getElementById("download-csv-button"),
     downloadIcsButton: document.getElementById("download-ics-button"),
     copyMarkdownButton: document.getElementById("copy-markdown-button"),
+    copyStatus: document.getElementById("copy-status"),
+    markdownCopyOutput: document.getElementById("markdown-copy-output"),
     downloadMarkdownButton: document.getElementById("download-markdown-button"),
     resetButton: document.getElementById("reset-button"),
     jsonIo: document.getElementById("json-io"),
@@ -487,6 +490,7 @@
     if (!comparison) {
       elements.comparisonBody.innerHTML = "";
       elements.comparisonCaption.textContent = "";
+      elements.comparisonCards.innerHTML = "";
       return;
     }
     const spaced = comparison.spaced.metrics;
@@ -495,7 +499,8 @@
     elements.comparisonCaption.textContent = spaced.totalMinutes === equal.totalMinutes ?
       "Weakest topic vs equal split at the same " + spaced.totalMinutes + " study minutes: " + pair[0] + " vs " + pair[1] + "." :
       "Weakest topic vs equal split: " + pair[0] + " vs " + pair[1] + " (" + spaced.totalMinutes + " vs " + equal.totalMinutes + " study minutes).";
-    elements.comparisonBody.innerHTML = ["spaced_optimal", "equal_time", "cram_last_minute"].map(function rowHtml(strategy) {
+    const strategies = ["spaced_optimal", "equal_time", "cram_last_minute"];
+    elements.comparisonBody.innerHTML = strategies.map(function rowHtml(strategy) {
       const metrics = resultForStrategy(strategy).metrics;
       const active = strategy === state.strategy;
       return "<tr class='" + (active ? "active-strategy" : "") + "'>" +
@@ -506,6 +511,20 @@
         "<td class='number'>" + escapeHtml(metrics.latestBlockEnd || "-") + "</td>" +
         "<td class='number'>" + metrics.totalMinutes + " min</td>" +
         "</tr>";
+    }).join("");
+    elements.comparisonCards.innerHTML = strategies.map(function cardHtml(strategy) {
+      const metrics = resultForStrategy(strategy).metrics;
+      const active = strategy === state.strategy;
+      return "<article class='comparison-card" + (active ? " active-strategy" : "") + "'" + (active ? " aria-current='true'" : "") + ">" +
+        "<h3>" + escapeHtml(strategyName(strategy)) + "</h3>" +
+        "<dl>" +
+        "<div><dt>Weakest topic</dt><dd>" + percent(metrics.worstTopicRecallPercent) + "</dd></div>" +
+        "<div><dt>Exam recall</dt><dd>" + percent(metrics.examRecallPercent) + "</dd></div>" +
+        "<div><dt>Daily balance</dt><dd>" + percent(metrics.jainFairness * 100, 0) + "</dd></div>" +
+        "<div><dt>Study ends by</dt><dd>" + escapeHtml(metrics.latestBlockEnd || "-") + "</dd></div>" +
+        "<div><dt>Study time</dt><dd>" + metrics.totalMinutes + " min</dd></div>" +
+        "</dl>" +
+        "</article>";
     }).join("");
   }
 
@@ -622,11 +641,21 @@
     if (ctx.measureText(label).width <= maxWidth) {
       return label;
     }
+    const ellipsis = "\u2026";
     let cut = label.length;
-    while (cut > 1 && ctx.measureText(label.slice(0, cut) + ".").width > maxWidth) {
+    while (cut > 1 && ctx.measureText(label.slice(0, cut) + ellipsis).width > maxWidth) {
       cut -= 1;
     }
-    return cut > 2 ? label.slice(0, cut) + "." : "";
+    const hardCut = cut;
+    const wordBoundary = label.lastIndexOf(" ", hardCut);
+    if (wordBoundary > 2) {
+      cut = wordBoundary;
+    }
+    const shortened = label.slice(0, cut).replace(/[\s;,.:-]+$/, "");
+    if (shortened && ctx.measureText(shortened + ellipsis).width <= maxWidth) {
+      return shortened + ellipsis;
+    }
+    return hardCut > 2 ? label.slice(0, hardCut) + ellipsis : "";
   }
 
   function firstFittingLabel(ctx, candidates, maxWidth) {
@@ -1506,7 +1535,25 @@
     ctx.font = "700 11px " + getComputedStyle(document.body).fontFamily;
     const summary = podResult ? podResult.matches.length + " teaching sessions, " + podResult.totalMasteryLift + " mastery-lift points" : "No balanced matches yet";
     const timeScale = "time scale " + minutesToTime(scaleMin) + "-" + minutesToTime(scaleMax);
-    ctx.fillText(fitText(ctx, summary + "; " + timeScale, width - margin.left - 8) || summary, margin.left, height - 11);
+    const footerWidth = width - margin.left - 8;
+    const fullFooter = summary + "; " + timeScale;
+    let footerLines = [];
+    if (ctx.measureText(fullFooter).width <= footerWidth) {
+      footerLines = [fullFooter];
+    } else {
+      const compactSummary = podResult ? podResult.matches.length + " sessions, " + podResult.totalMasteryLift + " lift points" : summary;
+      const shortSummary = podResult ? podResult.matches.length + " sessions, " + podResult.totalMasteryLift + " lift" : summary;
+      const compactScale = "time " + minutesToTime(scaleMin) + "-" + minutesToTime(scaleMax);
+      const summaryText = ctx.measureText(compactSummary).width <= footerWidth ? compactSummary : shortSummary;
+      footerLines = [fitText(ctx, summaryText, footerWidth) || summaryText.split(",")[0]];
+      if (ctx.measureText(compactScale).width <= footerWidth) {
+        footerLines.push(compactScale);
+      }
+    }
+    const firstFooterY = height - (footerLines.length === 2 ? 23 : 11);
+    footerLines.forEach(function drawFooter(line, index) {
+      ctx.fillText(line, margin.left, firstFooterY + index * 13);
+    });
     if (podHover) {
       drawCanvasTooltip(ctx, podHover.x, podHover.y, podHover.lines, width, height);
     }
@@ -2362,15 +2409,29 @@
       if (!markdown) {
         return;
       }
+      function restoreButton() {
+        elements.copyMarkdownButton.textContent = "Copy brief";
+      }
+      function copied() {
+        elements.markdownCopyOutput.hidden = true;
+        elements.markdownCopyOutput.value = "";
+        elements.copyStatus.textContent = "Brief copied to the clipboard.";
+        elements.copyMarkdownButton.textContent = "Brief copied";
+        window.setTimeout(restoreButton, 1200);
+      }
+      function manualCopyFallback() {
+        elements.markdownCopyOutput.value = markdown;
+        elements.markdownCopyOutput.hidden = false;
+        elements.markdownCopyOutput.focus();
+        elements.markdownCopyOutput.select();
+        elements.copyStatus.textContent = "Clipboard access is blocked. The brief is selected below for manual copy.";
+        elements.copyMarkdownButton.textContent = "Copy blocked";
+        window.setTimeout(restoreButton, 1600);
+      }
       if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(markdown).then(function copied() {
-          elements.copyMarkdownButton.textContent = "Brief copied";
-          window.setTimeout(function restore() { elements.copyMarkdownButton.textContent = "Copy brief"; }, 1200);
-        });
+        navigator.clipboard.writeText(markdown).then(copied, manualCopyFallback);
       } else {
-        elements.jsonIo.value = markdown;
-        elements.jsonIo.focus();
-        elements.jsonIo.select();
+        manualCopyFallback();
       }
     });
     elements.resetButton.addEventListener("click", function onReset() {

@@ -7,11 +7,11 @@
   --border-strong: #CDBFA9;
   --primary: #1E3A2F;
   --primary-soft: #DCE8DF;
-  --accent: #C85A32;
+  --accent: #B64E2A;
   --accent-soft: #F5D9C8;
   --ink: #1F2933;
   --muted: #68746D;
-  --gold: #B8872B;
+  --gold: #8A651D;
   --blue: #3E638C;
   --plum: #76506F;
   --teal: #357B70;
@@ -62,7 +62,7 @@ body {
   font-family: var(--sans);
   background:
     linear-gradient(90deg, rgba(30, 58, 47, 0.025) 1px, transparent 1px) 0 0 / 34px 34px,
-    radial-gradient(circle at 12% 8%, rgba(200, 90, 50, 0.08), transparent 28rem),
+    radial-gradient(circle at 12% 8%, rgba(182, 78, 42, 0.08), transparent 28rem),
     radial-gradient(circle at 88% 0%, rgba(30, 58, 47, 0.08), transparent 30rem),
     var(--paper);
 }
@@ -101,7 +101,7 @@ textarea:focus-visible,
 canvas:focus-visible,
 a:focus-visible,
 summary:focus-visible {
-  outline: 3px solid rgba(200, 90, 50, 0.32);
+  outline: 3px solid var(--accent);
   outline-offset: 2px;
 }
 
@@ -676,6 +676,10 @@ tr.active-strategy td {
   font-weight: 800;
 }
 
+.comparison-cards {
+  display: none;
+}
+
 .course-card,
 .student-card {
   border: 1px solid var(--border);
@@ -898,6 +902,85 @@ html[data-theme="dark"] .done-toggle[aria-pressed="true"] {
   color: var(--muted);
   font-size: 0.8rem;
   font-weight: 700;
+}
+
+.copy-status {
+  margin: 0.65rem 0 0;
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.copy-status:empty {
+  display: none;
+}
+
+.markdown-copy-output {
+  width: 100%;
+  min-height: 8rem;
+  margin-top: 0.55rem;
+  font-family: var(--mono);
+  font-size: 0.76rem;
+  line-height: 1.45;
+}
+
+@media (max-width: 560px) {
+  .table-wrap {
+    display: none;
+  }
+
+  .comparison-cards {
+    display: grid;
+    gap: 0.7rem;
+  }
+
+  .comparison-card {
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: var(--card-warm);
+    padding: 0.78rem 0.85rem;
+  }
+
+  .comparison-card.active-strategy {
+    border-color: var(--accent);
+    box-shadow: inset 3px 0 0 var(--accent);
+  }
+
+  .comparison-card h3 {
+    margin: 0 0 0.55rem;
+    color: var(--primary);
+    font-size: 0.95rem;
+  }
+
+  .comparison-card dl {
+    display: grid;
+    gap: 0.35rem;
+    margin: 0;
+  }
+
+  .comparison-card dl div {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 1rem;
+  }
+
+  .comparison-card dt {
+    color: var(--muted);
+    font-size: 0.72rem;
+    font-weight: 800;
+    letter-spacing: 0.045em;
+    text-transform: uppercase;
+  }
+
+  .comparison-card dd {
+    margin: 0;
+    font-family: var(--mono);
+    font-size: 0.82rem;
+    font-weight: 800;
+    text-align: right;
+  }
 }
 
 @media (max-width: 1180px) {

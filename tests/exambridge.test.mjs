@@ -62,6 +62,25 @@ function clone(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
+function relativeLuminance(hex) {
+  const channels = hex.match(/[0-9A-Fa-f]{2}/g).map(function channel(part) {
+    const value = parseInt(part, 16) / 255;
+    return value <= 0.03928 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+}
+
+function contrastRatio(first, second) {
+  const one = relativeLuminance(first);
+  const two = relativeLuminance(second);
+  return (Math.max(one, two) + 0.05) / (Math.min(one, two) + 0.05);
+}
+
+function cssVariable(block, name) {
+  const match = new RegExp("--" + name + ":\\s*(#[0-9A-Fa-f]{6})").exec(block);
+  return match ? match[1] : "";
+}
+
 function matchesAvoidDoubleBooking(matches) {
   return matches.every(function firstMatch(first, firstIndex) {
     return matches.every(function secondMatch(second, secondIndex) {
@@ -171,6 +190,8 @@ function bootApp(initialStorage, options) {
   const replaced = [];
   const timers = new Map();
   let nextTimer = 1;
+  const fillTexts = [];
+  const canvasWidth = options && options.clientWidth ? options.clientWidth : 760;
   const gradient = { addColorStop: function addColorStop() {} };
   const context = new Proxy({}, {
     get: function getMember(target, name) {
@@ -180,6 +201,9 @@ function bootApp(initialStorage, options) {
       if (name === "measureText") {
         return function measureText(text) { return { width: String(text).length * 6 }; };
       }
+      if (name === "fillText") {
+        return function fillText(text, x, y) { fillTexts.push({ text: String(text), x, y }); };
+      }
       return function drawCall() { return gradient; };
     }
   });
@@ -188,13 +212,13 @@ function bootApp(initialStorage, options) {
     const attributes = {};
     return {
       id, listeners, attributes, dataset: {}, style: {}, hidden: false, textContent: "", innerHTML: "", value: "",
-      clientWidth: 760,
+      clientWidth: canvasWidth,
       classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
       addEventListener(type, handler) { listeners[type] = handler; },
       setAttribute(name, value) { attributes[name] = String(value); },
       getAttribute(name) { return name in attributes ? attributes[name] : null; },
       removeAttribute(name) { delete attributes[name]; },
-      getBoundingClientRect() { return { left: 0, top: 0, width: 760, height: 340 }; },
+      getBoundingClientRect() { return { left: 0, top: 0, width: canvasWidth, height: 340 }; },
       getContext() { return context; },
       querySelectorAll() { return []; },
       querySelector() { return null; },
@@ -244,6 +268,7 @@ function bootApp(initialStorage, options) {
   return {
     writes,
     replaced,
+    fillTexts,
     element: documentObject.getElementById,
     click(elementId, dataset) {
       const button = { dataset: dataset || {}, disabled: false };
@@ -871,10 +896,11 @@ test("Sol review: full-width CSV formula prefixes and Markdown brackets are neut
 test("Sol review: service worker only deletes its own older caches", async function () {
   const swCode = readFileSync(path.join(projectRoot, "sw.js"), "utf8");
   const currentName = /CACHE_PREFIX\s*=\s*"([^"]+)"/.exec(swCode)[1] + /CACHE_NAME\s*=\s*CACHE_PREFIX\s*\+\s*"([^"]+)"/.exec(swCode)[1];
+  equal(currentName, "exambridge-cache-v5", "core asset changes ship in a bumped service-worker cache");
   const listeners = {};
   const deleted = [];
   const fakeCaches = {
-    keys: function keys() { return Promise.resolve(["exambridge-cache-v1", currentName, "other-app-cache", "workbox-precache-v2", "exambridge-settings"]); },
+    keys: function keys() { return Promise.resolve(["exambridge-cache-v1", "exambridge-cache-v4", currentName, "other-app-cache", "workbox-precache-v2", "exambridge-settings"]); },
     delete: function remove(key) { deleted.push(key); return Promise.resolve(true); },
     open: function open() { return Promise.resolve({ addAll: function addAll() { return Promise.resolve(); }, put: function put() { return Promise.resolve(); } }); },
     match: function match() { return Promise.resolve(undefined); }
@@ -889,7 +915,7 @@ test("Sol review: service worker only deletes its own older caches", async funct
   let pending = null;
   listeners.activate({ waitUntil: function waitUntil(promise) { pending = promise; } });
   await pending;
-  deepEqual(deleted, ["exambridge-cache-v1"], "activate deletes only older exambridge-cache-* entries");
+  deepEqual(deleted, ["exambridge-cache-v1", "exambridge-cache-v4"], "activate deletes only older exambridge-cache-* entries");
 });
 
 test("Sol review: malformed pod windows are rejected and never overwrite the saved plan", function () {
@@ -1645,6 +1671,115 @@ test("app: invite copy text never says to send a link that only opens on this co
       equal(/text it to your pod/.test(text) && place[2], false, place[0] + " never suggests texting a local link");
     }
   }
+});
+
+test("E1 regression: copy brief denial selects a separate manual fallback", async function () {
+  const written = [];
+  let unhandled = 0;
+  function countUnhandled() {
+    unhandled += 1;
+  }
+  process.on("unhandledRejection", countUnhandled);
+  try {
+    const app = bootApp(null, {
+      navigator: {
+        clipboard: {
+          writeText(text) {
+            written.push(text);
+            return Promise.reject(new Error("denied"));
+          }
+        }
+      }
+    });
+    app.element("json-io").value = "{\"draft\":true}";
+    app.element("copy-markdown-button").listeners.click();
+    await new Promise(function settle(resolve) { setImmediate(resolve); });
+    await new Promise(function settle(resolve) { setImmediate(resolve); });
+    equal(written.length, 1, "the clipboard API receives exactly one brief copy request");
+    ok(written[0].includes("# ExamBridge Study Brief"), "the clipboard request carries the real Markdown brief");
+    equal(app.element("json-io").value, "{\"draft\":true}", "a denied copy never overwrites the workspace JSON draft");
+    equal(app.element("markdown-copy-output").hidden, false, "a denied copy reveals the manual-copy brief");
+    ok(app.element("markdown-copy-output").value.includes("# ExamBridge Study Brief"), "the manual-copy fallback holds the Markdown brief");
+    ok(app.element("copy-status").textContent.includes("selected below for manual copy"), "a denied copy explains the manual-copy fallback");
+    equal(app.element("copy-markdown-button").textContent, "Copy blocked", "a denied copy changes the button state visibly");
+    app.flushTimers();
+    equal(app.element("copy-markdown-button").textContent, "Copy brief", "the copy button restores its normal label");
+  } finally {
+    process.removeListener("unhandledRejection", countUnhandled);
+  }
+  equal(unhandled, 0, "a denied clipboard write produces no unhandled rejection");
+
+  const missing = bootApp(null, { navigator: {} });
+  missing.element("json-io").value = "{\"draft\":true}";
+  missing.element("copy-markdown-button").listeners.click();
+  equal(missing.element("json-io").value, "{\"draft\":true}", "a missing clipboard API never overwrites the workspace JSON draft");
+  equal(missing.element("markdown-copy-output").hidden, false, "a missing clipboard API reveals the manual-copy brief");
+  ok(missing.element("copy-status").textContent.includes("manual copy"), "a missing clipboard API explains the fallback");
+});
+
+test("E2 regression: light accents, canvas colors, and focus ring meet contrast targets", function () {
+  const css = readFileSync(path.join(projectRoot, "styles.css"), "utf8");
+  const appCode = readFileSync(path.join(projectRoot, "src", "app.js"), "utf8");
+  const rootMatch = /:root\s*\{([\s\S]*?)\n\}/.exec(css);
+  const darkMatch = /html\[data-theme="dark"\]\s*\{([\s\S]*?)\n\}/.exec(css);
+  ok(rootMatch, "the light theme token block exists");
+  ok(darkMatch, "the dark theme token block exists");
+  const lightAccent = cssVariable(rootMatch[1], "accent");
+  const lightGold = cssVariable(rootMatch[1], "gold");
+  equal(lightAccent.length, 7, "the light accent token is a hex color");
+  equal(lightGold.length, 7, "the light gold token is a hex color");
+  ["#FFFFFF", "#FFFDF8", "#FAF7F2"].forEach(function checkBackground(background) {
+    greaterEqual(contrastRatio(lightAccent, background), 4.5, "light accent meets normal-text contrast on " + background);
+    greaterEqual(contrastRatio(lightGold, background), 4.5, "light gold meets normal-text contrast on " + background);
+  });
+  const focusMatch = /button:focus-visible,[\s\S]*?summary:focus-visible\s*\{([\s\S]*?)\}/.exec(css);
+  ok(focusMatch, "the shared focus-visible rule exists");
+  ok(focusMatch[1].includes("outline: 3px solid var(--accent);"), "the focus ring is opaque and theme-aware");
+  equal(focusMatch[1].includes("rgba("), false, "the focus ring is not translucent");
+  const darkAccent = cssVariable(darkMatch[1], "accent");
+  greaterEqual(contrastRatio(lightAccent, "#FFFFFF"), 3, "the light focus color clears non-text contrast on white");
+  greaterEqual(contrastRatio(darkAccent, "#1B241F"), 3, "the dark focus color clears non-text contrast on dark cards");
+  greaterEqual(contrastRatio(darkAccent, "#141A17"), 3, "the dark focus color clears non-text contrast on the dark page");
+  const paletteMatch = /light:\s*\[([^\]]+)\]/.exec(appCode);
+  ok(paletteMatch, "the light canvas palette exists");
+  const palette = paletteMatch[1].match(/#[0-9A-Fa-f]{6}/g) || [];
+  equal(palette.length, 8, "the light canvas palette keeps eight course colors");
+  palette.forEach(function checkPaletteColor(color) {
+    greaterEqual(contrastRatio(color, "#FFFFFF"), 4.5, color + " carries white canvas labels at AA contrast");
+    greaterEqual(contrastRatio(color, "#FAF7F2"), 4.5, color + " carries small canvas exam labels at AA contrast");
+  });
+});
+
+test("E4 regression: mobile comparison rows become stacked cards", function () {
+  const app = bootApp(null);
+  const cards = app.element("comparison-cards").innerHTML;
+  equal((cards.match(/<article class='comparison-card/g) || []).length, 3, "three comparison cards are generated");
+  ["Weakest topic", "Exam recall", "Daily balance", "Study ends by", "Study time"].forEach(function checkLabel(label) {
+    ok(cards.includes("<dt>" + label + "</dt>"), "the stacked cards keep the " + label + " label");
+  });
+  ok(cards.includes("aria-current='true'"), "the active strategy card is exposed as current");
+  const css = readFileSync(path.join(projectRoot, "styles.css"), "utf8");
+  const start = css.indexOf("@media (max-width: 560px)");
+  const end = css.indexOf("@media (max-width: 1180px)");
+  ok(start >= 0 && end > start, "the mobile comparison media query exists");
+  const mobile = css.slice(start, end);
+  ok(/\.table-wrap\s*\{\s*display:\s*none;/.test(mobile), "the clipped horizontal table is replaced on narrow screens");
+  ok(/\.comparison-cards\s*\{\s*display:\s*grid;/.test(mobile), "the stacked comparison cards are shown on narrow screens");
+  ok(/\.comparison-card dl div[\s\S]*justify-content:\s*space-between;/.test(mobile), "card metrics keep labels and values together");
+});
+
+test("E5 regression: narrow pod maps wrap the summary instead of clipping it", function () {
+  const app = bootApp(null, { clientWidth: 320 });
+  const pod = engine.matchStudyPod(presets.getPreset("study_pod_four").pod, { sessionMinutes: 30 });
+  const expectedSummary = pod.matches.length + " sessions, " + pod.totalMasteryLift + " lift points";
+  const summaryLine = app.fillTexts.find(function findSummary(item) { return item.text === expectedSummary; });
+  const scaleLine = app.fillTexts.find(function findScale(item) { return /^time \d{2}:\d{2}-\d{2}:\d{2}$/.test(item.text); });
+  ok(summaryLine, "the narrow pod map uses the compact meaningful summary");
+  ok(scaleLine, "the narrow pod map keeps a complete short time scale");
+  greater(scaleLine.y, summaryLine.y, "the time scale wraps onto a second canvas line");
+  const texts = app.fillTexts.map(function pickText(item) { return item.text; });
+  equal(texts.some(function hasFullFooter(text) { return text.includes("mastery-lift points; time scale"); }), false, "the over-wide single-line footer is not drawn on a narrow canvas");
+  equal(texts.some(function hasBarePeriod(text) { return /points; t\.$/.test(text); }), false, "the footer never degrades to a misleading bare period");
 });
 
 test("the real page has every element the app uses, the invite banner first, and closed editors", function () {
