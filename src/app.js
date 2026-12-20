@@ -22,9 +22,20 @@
     dark: ["#A8CDB4", "#E28A62", "#D8AD55", "#86A9D0", "#BC94B5", "#78B9AE", "#B7A0E5", "#E09386"]
   };
   const dayNames = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+  const CHECK_MARK = "\u2713";
+  // Familiarity levels shown to students; each maps to a memory stability in days for the engine.
+  // Exact imported stabilities are never rewritten unless the student picks a new level.
+  const familiarityLevels = [
+    { level: 1, label: "1 = Just saw it", stability: 0.8, upTo: 1.05 },
+    { level: 2, label: "2 = Shaky", stability: 1.3, upTo: 1.55 },
+    { level: 3, label: "3 = Getting there", stability: 1.8, upTo: 2.15 },
+    { level: 4, label: "4 = Solid", stability: 2.6, upTo: 3.3 },
+    { level: 5, label: "5 = Confident", stability: 4, upTo: Infinity }
+  ];
 
   const elements = {
     presetSelect: document.getElementById("preset-select"),
+    startDate: document.getElementById("start-date"),
     strategyButtons: Array.from(document.querySelectorAll(".strategy-button")),
     dailyCap: document.getElementById("daily-cap"),
     capValue: document.getElementById("cap-value"),
@@ -60,6 +71,8 @@
     comparisonCaption: document.getElementById("comparison-caption"),
     courseEditor: document.getElementById("course-editor"),
     podEditor: document.getElementById("pod-editor"),
+    courseSummary: document.getElementById("course-summary"),
+    podSummary: document.getElementById("pod-summary"),
     addCourseButton: document.getElementById("add-course-button"),
     addStudentButton: document.getElementById("add-student-button"),
     exportJsonButton: document.getElementById("export-json-button"),
@@ -73,7 +86,11 @@
     jsonFileInput: document.getElementById("json-file-input"),
     chooseJsonFileButton: document.getElementById("choose-json-file-button"),
     downloadJsonButton: document.getElementById("download-json-button"),
-    printBrief: document.getElementById("print-brief")
+    printBrief: document.getElementById("print-brief"),
+    inviteBanner: document.getElementById("pod-invite-banner"),
+    copyInviteButton: document.getElementById("copy-invite-button"),
+    inviteLinkOutput: document.getElementById("invite-link-output"),
+    inviteStatus: document.getElementById("invite-status")
   };
 
   const state = {
@@ -107,6 +124,10 @@
   let pendingUserEdit = false;
   // Per-student free-window text that failed to parse; the model keeps its last good windows.
   let podDraftErrors = {};
+  // Short note after a re-plan, such as how recall moved; cleared on the next unrelated edit.
+  let progressNote = "";
+  // A decoded #pod= invite waiting for the student to join or dismiss it.
+  let pendingInvite = null;
 
   function escapeHtml(value) {
     return String(value == null ? "" : value)
@@ -129,6 +150,59 @@
   function percentPair(a, b) {
     const digits = Math.round(a) === Math.round(b) && Math.abs(a - b) > 0.05 ? 1 : 0;
     return [percent(a, digits), percent(b, digits)];
+  }
+
+  // Weekday from the plan's ISO date in UTC, so the label never depends on the device clock.
+  function dateLabelFor(startDate, day) {
+    const iso = engine.dateForPlanDay(startDate, day);
+    const stamp = Date.UTC(Number(iso.slice(0, 4)), Number(iso.slice(5, 7)) - 1, Number(iso.slice(8, 10)));
+    return ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][new Date(stamp).getUTCDay()] + " " + iso.slice(5);
+  }
+
+  function weekdayIndex(iso) {
+    return new Date(Date.UTC(Number(iso.slice(0, 4)), Number(iso.slice(5, 7)) - 1, Number(iso.slice(8, 10)))).getUTCDay();
+  }
+
+  // Classes, free hours, and exams are stored by plan day, so the plan must keep starting on the
+  // same weekday (Monday in every preset). Picking a Wednesday means that Wednesday's week;
+  // otherwise school days would slide onto the weekend.
+  function startOfChosenWeek(chosen) {
+    const anchor = lastValidWorkspace ? lastValidWorkspace.meta.startDate : chosen;
+    return engine.dateForPlanDay(chosen, -((weekdayIndex(chosen) - weekdayIndex(anchor) + 7) % 7));
+  }
+
+  function weekdayForPlanDay(day) {
+    return dateLabelFor(state.workspace.meta.startDate, day).slice(0, 3);
+  }
+
+  function dayLabel(day) {
+    return dateLabelFor(state.workspace.meta.startDate, day);
+  }
+
+  // 0.57 * 100 is 56.99999999999999 in floating point, so round for display only.
+  function recallToPercentText(value) {
+    if (value === "") {
+      return "";
+    }
+    return String(Math.round(Number(value) * 100 * 1000) / 1000);
+  }
+
+  function familiarityFor(stability) {
+    return familiarityLevels.find(function fits(item) { return stability < item.upTo; }) || familiarityLevels[familiarityLevels.length - 1];
+  }
+
+  function workspaceProgress() {
+    const progress = state.workspace && state.workspace.progress;
+    return {
+      completed: progress && Array.isArray(progress.completed) ? progress.completed : [],
+      replanFromDay: progress && Number.isInteger(progress.replanFromDay) ? progress.replanFromDay : 0,
+      skippedDays: progress && Array.isArray(progress.skippedDays) ? progress.skippedDays : []
+    };
+  }
+
+  function hasProgress() {
+    const progress = workspaceProgress();
+    return progress.completed.length > 0 || progress.skippedDays.length > 0 || progress.replanFromDay > 0;
   }
 
   function cssVar(name) {
@@ -258,6 +332,10 @@
   function syncControlValues() {
     const settings = state.workspace.settings;
     elements.presetSelect.value = state.presetId;
+    // Never rewrite the date while it is being typed; the blur handler shows the final value.
+    if (document.activeElement !== elements.startDate) {
+      elements.startDate.value = state.workspace.meta.startDate;
+    }
     syncRange(elements.dailyCap, settings.maxDailyStudyMinutes, 60, 480, 15);
     elements.capValue.textContent = Math.round(settings.maxDailyStudyMinutes) + " min";
     syncRange(elements.sleepGuard, settings.sleepGuardHours, 6, 9.5, 0.25);
@@ -364,6 +442,9 @@
     const highlight = "<strong>" + pair[0] + " vs " + pair[1] + "</strong>";
     if (spaced.totalMinutes === equal.totalMinutes) {
       elements.heroProof.innerHTML = "Same study time: weakest topic " + highlight + " compared to splitting time evenly.";
+    } else if (spaced.totalMinutes < equal.totalMinutes) {
+      elements.heroProof.innerHTML = "Weakest topic " + highlight + " compared to splitting time evenly, with " +
+        (equal.totalMinutes - spaced.totalMinutes) + " fewer study minutes.";
     } else {
       elements.heroProof.innerHTML = "Weakest topic " + highlight + " compared to splitting time evenly, using " +
         spaced.totalMinutes + " vs " + equal.totalMinutes + " study minutes.";
@@ -548,6 +629,19 @@
     return cut > 2 ? label.slice(0, cut) + "." : "";
   }
 
+  function firstFittingLabel(ctx, candidates, maxWidth) {
+    return candidates.find(function fits(text) {
+      return text && ctx.measureText(text).width <= maxWidth;
+    }) || "";
+  }
+
+  function courseShortName(course) {
+    if (!course) {
+      return "";
+    }
+    return course.shortName || course.name.split(" ")[0];
+  }
+
   function timelineHourRange() {
     const settings = state.workspace.settings;
     const morning = settings.morningHour;
@@ -631,7 +725,27 @@
     activeResult.blocks.forEach(function countLoad(block) {
       loads.set(block.day, (loads.get(block.day) || 0) + block.minutes);
     });
+    // One label format for the whole row, so numbers never collide: minutes when every label
+    // fits its column, then hours (4.5h), then bare hours, else only the selected day.
+    ctx.font = "700 10px " + family;
+    const loadLabels = [
+      { font: "700 10px ", text: function minutesText(load) { return Math.round(load) + "m"; } },
+      { font: "700 10px ", text: function hoursText(load) { return load ? engine.round(load / 60, 1) + "h" : ""; } },
+      { font: "700 9px ", text: function bareHoursText(load) { return load ? String(engine.round(load / 60, 1)) : ""; } }
+    ];
+    const loadLabel = loadLabels.find(function fitsEveryColumn(format) {
+      ctx.font = format.font + family;
+      return Array.from(loads.values()).concat([0]).every(function fits(load) {
+        return ctx.measureText(format.text(load)).width <= columnWidth - 4;
+      });
+    });
     const maxLoad = Math.max(60, state.workspace.settings.maxDailyStudyMinutes, Math.max.apply(null, Array.from(loads.values()).concat([0])));
+
+    // Every weekday header uses the same length: Mon, then Mo, then M on the narrowest columns.
+    ctx.font = "800 11px " + family;
+    const weekdayLetters = [3, 2].find(function fitsEveryWeekday(letters) {
+      return dayNames.every(function fits(name) { return ctx.measureText(name.slice(0, letters)).width <= columnWidth - 5; });
+    }) || 1;
 
     for (let day = 0; day < dayCount; day += 1) {
       const x = margin.left + day * columnWidth;
@@ -641,15 +755,59 @@
       ctx.strokeStyle = border;
       ctx.lineWidth = state.selectedDay === day ? 2.2 : 0.8;
       ctx.strokeRect(x, margin.top, columnWidth, plotHeight - 20);
-      ctx.fillStyle = state.selectedDay === day ? accent : ink;
+      const progress = workspaceProgress();
+      const closed = day < progress.replanFromDay || progress.skippedDays.includes(day);
+      if (closed) {
+        ctx.fillStyle = state.theme === "dark" ? "rgba(166, 177, 168, 0.10)" : "rgba(104, 116, 109, 0.08)";
+        ctx.fillRect(x, margin.top, columnWidth, plotHeight - 20);
+      }
+      // Weekday plus date, such as "Mon 05-18"; narrow columns stack the two parts.
+      const weekday = weekdayForPlanDay(day);
+      const date = engine.dateForPlanDay(state.workspace.meta.startDate, day).slice(5);
       ctx.textAlign = "center";
       ctx.font = "800 11px " + family;
-      ctx.fillText("D" + day, x + columnWidth / 2, margin.top - 12);
-      const date = engine.dateForPlanDay(state.workspace.meta.startDate, day).slice(5);
-      ctx.fillStyle = muted;
-      ctx.font = "700 10px " + family;
-      if (columnWidth > 44) {
-        ctx.fillText(date, x + columnWidth / 2, margin.top - 28);
+      const oneLine = weekday + " " + date;
+      const fitsOneLine = ctx.measureText(oneLine).width <= columnWidth - 6;
+      // Exam labels live in the header in the course color, above the date, so a study block
+      // that starts right at exam time can never cover them.
+      const examsToday = state.workspace.courses.filter(function examOnDay(course) { return course.examDay === day; });
+      if (examsToday.length) {
+        const shortNames = examsToday.map(courseShortName);
+        const examNames = [
+          examsToday.length === 1 ? examsToday[0].name + " exam" : "",
+          shortNames.join(" + ") + (examsToday.length === 1 ? " exam" : " exams"),
+          shortNames.join(" + "),
+          examsToday.length + " exams"
+        ];
+        ctx.font = "800 10px " + family;
+        let examLabel = firstFittingLabel(ctx, examNames, columnWidth - 4);
+        if (!examLabel) {
+          // Phone columns: one size smaller, still a whole word and never wider than its column.
+          ctx.font = "800 9px " + family;
+          examLabel = firstFittingLabel(ctx, examNames, columnWidth - 1);
+        }
+        if (examLabel) {
+          ctx.fillStyle = examsToday.length === 1 ? courseColor(examsToday[0].id) : ink;
+          ctx.fillText(examLabel, x + columnWidth / 2, fitsOneLine ? margin.top - 32 : margin.top - 42);
+        }
+        ctx.font = "800 11px " + family;
+      }
+      if (fitsOneLine) {
+        ctx.fillStyle = state.selectedDay === day ? accent : ink;
+        ctx.fillText(oneLine, x + columnWidth / 2, margin.top - 14);
+      } else {
+        ctx.fillStyle = state.selectedDay === day ? accent : ink;
+        ctx.fillText(weekday.slice(0, weekdayLetters), x + columnWidth / 2, margin.top - 28);
+        ctx.fillStyle = muted;
+        ctx.font = "700 10px " + family;
+        if (ctx.measureText(date).width <= columnWidth - 2) {
+          ctx.fillText(date, x + columnWidth / 2, margin.top - 13);
+        }
+      }
+      if (closed && columnWidth > 30) {
+        ctx.fillStyle = muted;
+        ctx.font = "700 10px " + family;
+        ctx.fillText(progress.skippedDays.includes(day) ? "Day off" : "Past", x + columnWidth / 2, margin.top + plotHeight - 32);
       }
       const load = loads.get(day) || 0;
       const barWidth = Math.max(0, (columnWidth - 10) * Math.min(1, load / maxLoad));
@@ -663,8 +821,11 @@
         ctx.fill();
       }
       ctx.fillStyle = muted;
-      ctx.font = "700 10px " + family;
-      ctx.fillText(Math.round(load) + "m", x + columnWidth / 2, barY + 22);
+      if (loadLabel || state.selectedDay === day) {
+        const format = loadLabel || loadLabels[1];
+        ctx.font = format.font + family;
+        ctx.fillText(format.text(load), x + columnWidth / 2, barY + 22);
+      }
     }
 
     state.workspace.blocked.forEach(function drawBlocked(blockedWindow) {
@@ -698,15 +859,29 @@
       const y = yForHour(block.startMin / 60);
       const h = Math.max(7, yForHour(block.endMin / 60) - y - 1);
       ctx.fillStyle = courseColor(block.courseId);
-      ctx.globalAlpha = 0.9;
+      ctx.globalAlpha = block.done ? 0.55 : 0.9;
       roundedRect(ctx, x, y, widthBlock, h, Math.min(6, widthBlock / 3));
       ctx.fill();
       ctx.globalAlpha = 1;
+      if (block.done) {
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = 1.2;
+        roundedRect(ctx, x + 0.6, y + 0.6, widthBlock - 1.2, h - 1.2, Math.min(6, widthBlock / 3));
+        ctx.stroke();
+      }
       if (widthBlock > 30 && h >= 13) {
         ctx.fillStyle = state.theme === "dark" ? "#101713" : "#FFFFFF";
         ctx.textAlign = "left";
         ctx.font = "800 11px " + family;
-        const label = fitText(ctx, block.topicName, widthBlock - 8);
+        const course = state.workspace.courses.find(function findCourse(item) { return item.id === block.courseId; });
+        const prefix = block.done ? CHECK_MARK + " " : "";
+        // Use the longest whole label that fits; never print a clipped word.
+        const label = firstFittingLabel(ctx, [
+          prefix + block.topicName,
+          prefix + block.topicName.split(" ")[0],
+          prefix + courseShortName(course),
+          block.done ? CHECK_MARK : ""
+        ], widthBlock - 8);
         if (label) {
           ctx.fillText(label, x + 4, y + h / 2 + 1);
         }
@@ -723,56 +898,147 @@
       ctx.fillStyle = color;
       roundedRect(ctx, x, y - 3, Math.max(4, columnWidth - 4), 6, 3);
       ctx.fill();
-      if (columnWidth > 40) {
-        ctx.font = "800 10px " + family;
-        ctx.textAlign = "left";
-        const label = fitText(ctx, "Exam: " + course.name, columnWidth - 8);
-        // Keep the label inside the plot; near the top it sits below the bar instead of on the header.
-        const labelY = y - 10 < margin.top + 6 ? y + 12 : y - 10;
-        const coveredByBlock = activeResult.blocks.some(function overlapsLabel(block) {
-          if (block.day !== course.examDay) {
-            return false;
-          }
-          const top = yForHour(block.startMin / 60);
-          const bottom = yForHour(block.endMin / 60);
-          return top < labelY + 7 && bottom > labelY - 7;
-        });
-        if (label && !coveredByBlock) {
-          ctx.fillText(label, x + 2, labelY);
-        }
-      }
     });
 
+    // The axis label sits in the left gutter, right-aligned like the hour labels, so it never
+    // runs into the first day's load bar.
     ctx.fillStyle = ink;
+    ctx.textAlign = "right";
+    ctx.font = "800 10px " + family;
+    ctx.fillText("Daily", margin.left - 8, height - 46);
+    ctx.fillText(loadLabel === loadLabels[2] ? "hours" : "load", margin.left - 8, height - 33);
     ctx.textAlign = "left";
-    ctx.font = "800 11px " + family;
-    ctx.fillText("Daily load", 8, height - 34);
     ctx.fillStyle = muted;
     ctx.font = "700 10px " + family;
-    ctx.fillText("Colored bars mark exam start times; hatched bands are blocked commitments.", margin.left, height - 8);
+    ctx.fillText(firstFittingLabel(ctx, [
+      "Colored bars mark exam start times; hatched bands are blocked commitments.",
+      "Bars mark exam starts; hatching is blocked time.",
+      "Bars: exam starts. Hatching: blocked."
+    ], width - margin.left - 4), margin.left, height - 8);
+  }
+
+  function progressControlsHtml() {
+    if (!hasProgress()) {
+      return "";
+    }
+    const progress = workspaceProgress();
+    const buttons = [];
+    if (progress.replanFromDay > 0) {
+      buttons.push("<button type='button' class='small-button' data-progress-action='undo-replan'>Undo re-plan</button>");
+    }
+    buttons.push("<button type='button' class='small-button danger-button' data-progress-action='clear'>Clear progress</button>");
+    return "<div class='action-row compact-actions progress-actions'>" + buttons.join("") + "</div>";
   }
 
   function renderDayInspector() {
     if (!activeResult) {
-      elements.dayInspector.innerHTML = "<strong>No valid plan yet.</strong> Correct the highlighted workspace entries to rebuild the schedule.";
+      elements.dayInspector.innerHTML = "<strong>No valid plan yet.</strong> Correct the highlighted workspace entries to rebuild the schedule." + progressControlsHtml();
       return;
     }
     const day = Math.min(state.selectedDay, examHorizon());
     state.selectedDay = day;
-    const blocks = activeResult.blocks.filter(function onDay(block) { return block.day === day; });
+    const progress = workspaceProgress();
+    const summary = activeResult.progress;
     const exams = state.workspace.courses.filter(function examOnDay(course) { return course.examDay === day; });
-    const date = engine.dateForPlanDay(state.workspace.meta.startDate, day);
     const examText = exams.length ? " Exams: " + exams.map(function examName(course) { return course.name; }).join(", ") + "." : "";
-    if (!blocks.length) {
-      elements.dayInspector.innerHTML = "<strong>Day " + day + ", " + escapeHtml(date) + ".</strong> No scheduled study blocks." + escapeHtml(examText);
+    const isPast = day < progress.replanFromDay;
+    const isSkipped = progress.skippedDays.includes(day);
+    const dayHasDone = activeResult.blocks.some(function doneToday(block) { return block.day === day && block.done; });
+    const items = [];
+    activeResult.blocks.forEach(function blockItem(block, index) {
+      if (block.day !== day) {
+        return;
+      }
+      items.push("<li class='inspector-block" + (block.done ? " is-done" : "") + "'>" +
+        "<button type='button' class='small-button done-toggle' data-block-index='" + index + "' aria-pressed='" + (block.done ? "true" : "false") + "'>" +
+        (block.done ? CHECK_MARK + " Done" : "Mark done") + "</button> " +
+        "<span><span class='inspector-text'><strong>" + escapeHtml(block.start + "-" + block.end) + "</strong> " +
+        escapeHtml(block.courseName) + ": " + escapeHtml(block.topicName) +
+        " <span class='inspector-detail'>(" + block.minutes + " min, recall stays above 90% for about " + engine.round(block.stabilityAfter, 1) + " days)</span></span>" +
+        (block.done && engine.finishedBlockConflicts(state.workspace, block).length ? "<span class='inspector-conflict'>Finished block is outside your current free time</span>" : "") +
+        "</span></li>");
+    });
+    let status = "";
+    if (isPast) {
+      status = " This day is in the past for this plan, so only finished blocks count.";
+    } else if (isSkipped) {
+      status = " Day off: no study is planned here.";
+    }
+    const dayButtons = [];
+    if (!isPast) {
+      dayButtons.push("<button type='button' class='small-button primary-button' data-progress-action='missed-day'>Missed a day? Re-plan remaining</button>");
+      dayButtons.push("<button type='button' class='small-button' data-progress-action='toggle-skip'" +
+        (dayHasDone && !isSkipped ? " disabled title='This day already has finished blocks'" : "") + ">" +
+        (isSkipped ? "Bring this day back" : "Take this day off") + "</button>");
+    }
+    const percentDone = summary.totalBlocks ? Math.round(summary.doneBlocks / summary.totalBlocks * 100) : 0;
+    const progressHtml = "<div class='progress-line'><span>" + summary.doneBlocks + " of " + summary.totalBlocks + " blocks done (" + percentDone + "%)</span>" +
+      "<progress max='" + Math.max(1, summary.totalBlocks) + "' value='" + summary.doneBlocks + "' aria-label='Study blocks finished'></progress></div>";
+    elements.dayInspector.innerHTML = "<strong>" + escapeHtml(dayLabel(day)) + " (day " + day + ").</strong>" + escapeHtml(examText) + escapeHtml(status) +
+      (items.length ? "<ul class='inspector-list'>" + items.join("") + "</ul>" : " No scheduled study blocks.") +
+      (progressNote ? "<p class='progress-note'>" + escapeHtml(progressNote) + "</p>" : "") +
+      progressHtml +
+      (dayButtons.length ? "<div class='action-row compact-actions progress-actions'>" + dayButtons.join("") + "</div>" : "") +
+      progressControlsHtml();
+  }
+
+  // Applies a progress change, re-optimizes immediately, and reports how recall moved.
+  function applyProgressChange(nextWorkspace, describe) {
+    const before = comparison ? resultForStrategy(state.strategy).metrics.examRecallPercent : null;
+    state.workspace = nextWorkspace;
+    markUserEdit();
+    window.clearTimeout(refreshTimer);
+    recompute(false);
+    if (describe && activeResult) {
+      const after = activeResult.metrics.examRecallPercent;
+      progressNote = describe + (before == null ? "" : " Exam-day recall " + percent(after) + " (was " + percent(before) + ").");
+      renderDayInspector();
+    }
+  }
+
+  function handleProgressClick(event) {
+    const button = event.target.closest("button");
+    if (!button || button.disabled) {
       return;
     }
-    elements.dayInspector.innerHTML = "<strong>Day " + day + ", " + escapeHtml(date) + ".</strong>" + escapeHtml(examText) +
-      "<ul>" + blocks.map(function blockItem(block) {
-        return "<li><strong>" + escapeHtml(block.start + "-" + block.end) + "</strong> " +
-          escapeHtml(block.courseName) + ": " + escapeHtml(block.topicName) +
-          " <span>(" + block.minutes + " min, stability " + engine.round(block.stabilityAfter, 1) + " days)</span></li>";
-      }).join("") + "</ul>";
+    try {
+      if (button.dataset.blockIndex != null) {
+        const block = activeResult && activeResult.blocks[Number(button.dataset.blockIndex)];
+        if (!block) {
+          return;
+        }
+        progressNote = "";
+        applyProgressChange(engine.setBlockDone(state.workspace, block, !block.done), "");
+        return;
+      }
+      const action = button.dataset.progressAction;
+      const day = state.selectedDay;
+      if (action === "missed-day") {
+        const next = engine.replanAfterMissedDay(state.workspace, day);
+        state.selectedDay = Math.min(examHorizon(), day + 1);
+        applyProgressChange(next, "Re-planned from " + dayLabel(Math.min(21, day + 1)) + ": unfinished blocks up to " + dayLabel(day) + " were moved into the days still ahead.");
+      } else if (action === "toggle-skip") {
+        const wasSkipped = workspaceProgress().skippedDays.includes(day);
+        applyProgressChange(engine.toggleSkippedDay(state.workspace, day), wasSkipped ? dayLabel(day) + " is open for study again." : dayLabel(day) + " is now a day off.");
+      } else if (action === "undo-replan") {
+        applyProgressChange(engine.undoReplan(state.workspace), "Re-plan undone.");
+      } else if (action === "clear") {
+        if (window.confirm("Clear every finished block, day off, and re-plan?")) {
+          const validation = engine.validateWorkspace(state.workspace);
+          const base = validation.valid ? validation.workspace : state.workspace;
+          if (validation.valid) {
+            applyProgressChange(engine.clearProgress(base), "Progress cleared.");
+          } else {
+            delete state.workspace.progress;
+            progressNote = "";
+            scheduleRecompute();
+          }
+        }
+      }
+    } catch (error) {
+      progressNote = error && error.message ? error.message : "That change could not be applied.";
+      renderDayInspector();
+    }
   }
 
   function drawLine(ctx, points, xFor, yFor, color, width, dashed) {
@@ -1265,16 +1531,21 @@
     return candidate;
   }
 
+  function countLabel(count, singular, plural) {
+    return "(" + count + " " + (count === 1 ? singular : plural) + ")";
+  }
+
   function renderCourseEditor() {
+    elements.courseSummary.textContent = "Edit courses & topics " + countLabel(state.workspace.courses.length, "course", "courses");
     elements.courseEditor.innerHTML = state.workspace.courses.map(function courseHtml(course, courseIndex) {
       const topics = course.topics.map(function topicHtml(topic, topicIndex) {
         return "<div class='topic-row' data-course-index='" + courseIndex + "' data-topic-index='" + topicIndex + "'>" +
           "<label class='editor-field'>Topic<input type='text' data-topic-field='name' value='" + escapeHtml(topic.name) + "'></label>" +
           "<label class='editor-field'>Difficulty (1-10)<input type='number' min='1' max='10' step='0.5' data-topic-field='difficulty' value='" + topic.difficulty + "'></label>" +
-          "<label class='editor-field'>Current familiarity (stability days)<input type='number' min='0.05' max='120' step='0.1' data-topic-field='stability' value='" + topic.stability + "'></label>" +
+          familiarityFieldHtml(topic) +
           "<label class='editor-field'>Weight<input type='number' min='0.2' max='20' step='0.1' data-topic-field='weight' value='" + topic.weight + "'></label>" +
-          "<label class='editor-field'>Target recall<input type='number' min='0.1' max='1' step='0.01' data-topic-field='targetRecall' value='" + (topic.targetRecall == null ? course.targetRecall : topic.targetRecall) + "'></label>" +
-          "<label class='editor-field'>Days since last studied<input type='number' min='0' max='30' step='1' data-topic-field='daysSince' value='" + (topic.lastReviewDay ? 0 - topic.lastReviewDay : 0) + "'></label>" +
+          "<label class='editor-field'>Target recall (%)<input type='number' min='10' max='100' step='1' data-topic-field='targetRecall' data-percent-field='true' value='" + recallToPercentText(topic.targetRecall == null ? course.targetRecall : topic.targetRecall) + "'></label>" +
+          "<label class='editor-field'>Days since last studied<input type='number' min='0' max='30' step='1' data-topic-field='daysSince' value='" + daysSinceText(topic) + "'></label>" +
           "<button type='button' class='small-button' data-action='remove-topic'>Remove</button>" +
           "</div>";
       }).join("");
@@ -1285,11 +1556,21 @@
         "<label class='editor-field'>Exam day<input type='number' min='1' max='21' step='1' data-course-field='examDay' value='" + course.examDay + "'></label>" +
         "<label class='editor-field'>Exam hour<input type='number' min='0' max='23.5' step='0.5' data-course-field='examHour' value='" + course.examHour + "'></label>" +
         "<label class='editor-field'>Weight<input type='number' min='0.1' max='100' step='0.05' data-course-field='weight' value='" + course.weight + "'></label>" +
-        "<label class='editor-field'>Target<input type='number' min='0.1' max='1' step='0.01' data-course-field='targetRecall' value='" + course.targetRecall + "'></label>" +
+        "<label class='editor-field'>Target (%)<input type='number' min='10' max='100' step='1' data-course-field='targetRecall' data-percent-field='true' value='" + recallToPercentText(course.targetRecall) + "'></label>" +
         "</div>" + topics +
         "<div class='action-row compact-actions'><button type='button' class='small-button' data-action='add-topic'>Add topic</button></div>" +
         "</article>";
     }).join("");
+  }
+
+  // The select shows the nearest friendly level; the exact stability stays untouched until the
+  // student picks a different level, so imported JSON keeps its precise value.
+  function familiarityFieldHtml(topic) {
+    const current = familiarityFor(topic.stability);
+    const options = familiarityLevels.map(function optionFor(item) {
+      return "<option value='" + item.level + "'" + (item.level === current.level ? " selected" : "") + ">" + escapeHtml(item.label) + "</option>";
+    }).join("");
+    return "<label class='editor-field'>Familiarity (1-5)<select data-topic-field='familiarity'>" + options + "</select></label>";
   }
 
   function minutesToTime(minutes) {
@@ -1298,7 +1579,7 @@
 
   function formatPodWindows(windows) {
     return (windows || []).map(function formatWindow(window) {
-      return window.day + " " + minutesToTime(Math.round(window.start * 60)) + "-" + minutesToTime(Math.round(window.end * 60));
+      return dayNames[window.day] + " " + minutesToTime(Math.round(window.start * 60)) + "-" + minutesToTime(Math.round(window.end * 60));
     }).join("; ");
   }
 
@@ -1314,7 +1595,7 @@
   function confidenceRowHtml(topic, level) {
     return "<div class='confidence-row'>" +
       "<label class='editor-field'>Topic<input type='text' list='pod-topic-options' autocomplete='off' data-confidence-field='topic' value='" + escapeHtml(topic) + "'></label>" +
-      "<label class='editor-field'>Confidence 1-5<input type='number' min='1' max='5' step='0.5' data-confidence-field='level' value='" + escapeHtml(level) + "'></label>" +
+      "<label class='editor-field'>Confidence<input type='number' min='1' max='5' step='0.5' aria-label='Confidence from 1 to 5' data-confidence-field='level' value='" + escapeHtml(level) + "'></label>" +
       "<button type='button' class='small-button' data-pod-action='remove-confidence' aria-label='Remove topic " + escapeHtml(topic) + "'>Remove</button>" +
       "</div>";
   }
@@ -1324,7 +1605,7 @@
     const output = Object.create(null);
     card.querySelectorAll(".confidence-row").forEach(function readRow(row) {
       const topic = row.querySelector("[data-confidence-field='topic']").value.trim();
-      const level = Number(row.querySelector("[data-confidence-field='level']").value);
+      const level = numericInputValue(row.querySelector("[data-confidence-field='level']").value, NaN);
       if (topic) {
         output[topic] = level;
       }
@@ -1332,10 +1613,55 @@
     return output;
   }
 
+  function addWindowRowHtml(studentIndex) {
+    const options = dayNames.map(function optionFor(name, index) {
+      return "<option value='" + index + "'>" + name + "</option>";
+    }).join("");
+    return "<div class='add-window-row'>" +
+      "<label class='editor-field'>Day<select data-window-field='day' aria-label='Free window day for student " + (studentIndex + 1) + "'>" + options + "</select></label>" +
+      "<label class='editor-field'>Start<input type='time' step='900' data-window-field='start' value='16:00'></label>" +
+      "<label class='editor-field'>End<input type='time' step='900' data-window-field='end' value='18:00'></label>" +
+      "<button type='button' class='small-button' data-pod-action='add-window'>Add free window</button>" +
+      "<span class='window-status' role='status'></span>" +
+      "</div>";
+  }
+
+  // Appends one structured window to the free-window text and runs the same strict parser, so a
+  // half-typed draft already in the box is kept and still reported, never silently dropped.
+  function addFreeWindow(card) {
+    const daySelect = card.querySelector("[data-window-field='day']");
+    const startInput = card.querySelector("[data-window-field='start']");
+    const endInput = card.querySelector("[data-window-field='end']");
+    const status = card.querySelector(".window-status");
+    const textInput = card.querySelector("[data-student-field='freeWindows']");
+    if (!daySelect || !startInput || !endInput || !textInput) {
+      return;
+    }
+    const day = Number(daySelect.value);
+    const start = startInput.value;
+    const end = endInput.value;
+    const parsed = engine.parsePodWindowsText(dayNames[day] + " " + start + "-" + end);
+    if (!parsed.valid) {
+      if (status) {
+        status.textContent = "Pick a start time before the end time.";
+      }
+      endInput.setAttribute("aria-invalid", "true");
+      return;
+    }
+    endInput.removeAttribute("aria-invalid");
+    const existing = textInput.value.trim().replace(/;\s*$/, "");
+    textInput.value = (existing ? existing + "; " : "") + dayNames[day] + " " + start + "-" + end;
+    if (status) {
+      status.textContent = "Added " + dayNames[day] + " " + start + "-" + end + ".";
+    }
+    updateStudentField(textInput);
+  }
+
   function renderPodEditor() {
     // The editor is rebuilt from the model, so any unparsed draft text is gone with it.
     podDraftErrors = {};
     const students = state.workspace.pod.students;
+    elements.podSummary.textContent = "Edit study-pod roster " + countLabel(students.length, "classmate", "classmates");
     elements.podTopicOptions.innerHTML = podTopicNames().map(function optionFor(name) {
       return "<option value='" + escapeHtml(name) + "'></option>";
     }).join("");
@@ -1354,15 +1680,31 @@
         "<label class='editor-field wide-field'>Name<input type='text' data-student-field='name' value='" + escapeHtml(student.name) + "'></label>" +
         "<label class='editor-field wide-field'>Free windows<input type='text' data-student-field='freeWindows' value='" + escapeHtml(formatPodWindows(student.freeWindows)) + "'></label>" +
         "</div>" +
+        addWindowRowHtml(studentIndex) +
         "<div class='confidence-list'>" + rows + "</div>" +
         "<div class='action-row compact-actions'><button type='button' class='small-button' data-pod-action='add-confidence'>Add topic</button></div>" +
         "</article>";
     }).join("");
   }
 
+  // An empty (or half-typed) number box stays "" in the draft, so validation reports it and
+  // nothing is saved. Number("") would be 0, which silently turned a cleared exam hour into
+  // midnight; null would fall back to a default.
   function numericInputValue(value, fallback) {
+    if (String(value).trim() === "") {
+      return "";
+    }
     const parsed = Number(value);
     return Number.isFinite(parsed) ? parsed : fallback;
+  }
+
+  function percentInputValue(value, fallback) {
+    const parsed = numericInputValue(value, fallback * 100);
+    return parsed === "" ? "" : parsed / 100;
+  }
+
+  function daysSinceText(topic) {
+    return topic.lastReviewDay === "" ? "" : Math.abs(topic.lastReviewDay);
   }
 
   function updateCourseField(target) {
@@ -1377,7 +1719,11 @@
     }
     if (target.dataset.courseField) {
       const field = target.dataset.courseField;
-      course[field] = target.type === "number" ? numericInputValue(target.value, course[field]) : target.value;
+      if (target.dataset.percentField) {
+        course[field] = percentInputValue(target.value, course[field]);
+      } else {
+        course[field] = target.type === "number" ? numericInputValue(target.value, course[field]) : target.value;
+      }
       scheduleRecompute();
       return;
     }
@@ -1390,13 +1736,31 @@
       }
       const field = target.dataset.topicField;
       if (field === "daysSince") {
-        const days = numericInputValue(target.value, topic.lastReviewDay ? 0 - topic.lastReviewDay : 0);
-        topic.lastReviewDay = days === 0 ? 0 : 0 - days;
+        const days = numericInputValue(target.value, daysSinceText(topic));
+        topic.lastReviewDay = days === "" || days === 0 ? days : 0 - days;
+      } else if (field === "familiarity") {
+        const level = familiarityLevels.find(function byLevel(item) { return item.level === Number(target.value); });
+        if (level) {
+          topic.stability = level.stability;
+        }
+      } else if (target.dataset.percentField) {
+        topic[field] = percentInputValue(target.value, topic.targetRecall == null ? course.targetRecall : topic.targetRecall);
       } else {
         topic[field] = target.type === "number" ? numericInputValue(target.value, topic[field]) : target.value;
       }
       scheduleRecompute();
     }
+  }
+
+  // Finished blocks for a removed topic or course go with it, since they can no longer count.
+  function dropCompletedFor(courseId, topicId) {
+    const progress = state.workspace.progress;
+    if (!progress || !Array.isArray(progress.completed)) {
+      return;
+    }
+    progress.completed = progress.completed.filter(function keep(entry) {
+      return !(entry.courseId === courseId && (topicId == null || entry.topicId === topicId));
+    });
   }
 
   function handleCourseAction(button) {
@@ -1422,12 +1786,17 @@
     } else if (action === "remove-topic") {
       const row = button.closest("[data-topic-index]");
       const topicIndex = Number(row.dataset.topicIndex);
+      const removed = course.topics[topicIndex];
       course.topics.splice(topicIndex, 1);
+      if (removed) {
+        dropCompletedFor(course.id, removed.id);
+      }
       renderCourseEditor();
       scheduleRecompute();
     } else if (action === "remove-course") {
       if (window.confirm("Remove " + course.name + " from this workspace?")) {
         state.workspace.courses.splice(courseIndex, 1);
+        dropCompletedFor(course.id, null);
         renderCourseEditor();
         scheduleRecompute();
       }
@@ -1468,6 +1837,122 @@
     scheduleRecompute();
   }
 
+  function inviteBaseUrl() {
+    const href = String(window.location && window.location.href ? window.location.href : "");
+    const hashIndex = href.indexOf("#");
+    return hashIndex >= 0 ? href.slice(0, hashIndex) : href;
+  }
+
+  function copyInviteLink() {
+    const validation = engine.validateWorkspace(state.workspace);
+    if (!validation.valid || podDraftErrorList().length) {
+      elements.inviteStatus.textContent = "Fix the highlighted entries before sharing the pod.";
+      return;
+    }
+    if (validation.workspace.pod.students.length < 2) {
+      elements.inviteStatus.textContent = "Add at least two classmates to share a pod.";
+      return;
+    }
+    let link;
+    try {
+      link = inviteBaseUrl() + engine.podInviteHash(validation.workspace);
+    } catch (error) {
+      elements.inviteStatus.textContent = error.message;
+      return;
+    }
+    const protocol = window.location && window.location.protocol ? window.location.protocol : "";
+    const hostname = window.location && window.location.hostname ? window.location.hostname : "";
+    const fromFile = protocol === "file:";
+    const localOnly = fromFile || hostname === "localhost" || hostname.endsWith(".localhost") || /^127\./.test(hostname) || hostname === "0.0.0.0" || hostname === "[::1]";
+    // A file path link would show the computer's folder names, so it is copied but not displayed.
+    elements.inviteLinkOutput.hidden = fromFile;
+    elements.inviteLinkOutput.value = link;
+    const names = validation.workspace.pod.students.map(function pickName(student) { return student.name; }).join(", ");
+    function copiedMessage() {
+      elements.inviteStatus.textContent = localOnly ?
+        "Link copied, but ExamBridge is open from this computer, so the link only opens here. Share it from the hosted copy so classmates can open it." :
+        "Invite link copied. It holds " + names + " and your exam dates inside the link itself; nothing is uploaded.";
+    }
+    function selectForManualCopy() {
+      elements.inviteLinkOutput.hidden = false;
+      elements.inviteLinkOutput.focus();
+      elements.inviteLinkOutput.select();
+      elements.inviteStatus.textContent = localOnly ?
+        "Copy the selected link. ExamBridge is open from this computer, so it only opens here; share it from the hosted copy." :
+        "Copy the selected link and text it to your pod.";
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(link).then(copiedMessage, selectForManualCopy);
+    } else {
+      selectForManualCopy();
+    }
+  }
+
+  function clearInviteHash() {
+    if (window.history && window.history.replaceState && window.location) {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
+  }
+
+  // Shows a join banner for a #pod= link. Nothing changes until the student presses Join, so a
+  // link can never overwrite a saved plan on its own.
+  function renderInviteBanner() {
+    const banner = elements.inviteBanner;
+    if (!pendingInvite) {
+      banner.hidden = true;
+      banner.innerHTML = "";
+      return;
+    }
+    banner.hidden = false;
+    if (!pendingInvite.valid) {
+      banner.className = "invite-banner invite-error";
+      banner.innerHTML = "<strong>This study-pod link could not be opened.</strong> " + escapeHtml(pendingInvite.errors[0] || "It is not a valid invite.") +
+        " <button type='button' class='small-button' data-invite-action='dismiss'>Dismiss</button>";
+      return;
+    }
+    banner.className = "invite-banner";
+    const names = pendingInvite.pod.students.map(function pickName(student) { return student.name; });
+    const exams = pendingInvite.summary.courses.map(function examText(course) {
+      return course.name + " " + dateLabelFor(pendingInvite.summary.startDate, course.examDay);
+    });
+    banner.innerHTML = "<strong>Study-pod invite: " + escapeHtml(names.join(", ")) + ".</strong> " +
+      (exams.length ? "Shared exams: " + escapeHtml(exams.join(", ")) + ". " : "") +
+      "Joining replaces only your pod roster; your courses and plan stay yours. " +
+      "<span class='action-row compact-actions'><button type='button' class='small-button primary-button' data-invite-action='join'>Join this pod</button>" +
+      "<button type='button' class='small-button' data-invite-action='dismiss'>Dismiss</button></span>";
+  }
+
+  function readInviteFromLocation() {
+    const hash = window.location && typeof window.location.hash === "string" ? window.location.hash : "";
+    const invite = engine.podInviteFromHash(hash);
+    if (invite) {
+      pendingInvite = invite;
+      renderInviteBanner();
+    }
+  }
+
+  function handleInviteClick(event) {
+    const button = event.target.closest("button[data-invite-action]");
+    if (!button || !pendingInvite) {
+      return;
+    }
+    if (button.dataset.inviteAction === "join" && pendingInvite.valid) {
+      // decodePodInvite already returns a fresh, validated copy owned by this join.
+      state.workspace.pod = pendingInvite.pod;
+      pendingInvite = null;
+      clearInviteHash();
+      renderInviteBanner();
+      markUserEdit();
+      renderPodEditor();
+      recompute(false);
+      elements.inviteStatus.textContent = "Joined the shared study pod.";
+      return;
+    }
+    pendingInvite = null;
+    clearInviteHash();
+    renderInviteBanner();
+  }
+
   function downloadText(filename, text, type) {
     const blob = new Blob([text], { type: type || "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -1497,7 +1982,7 @@
       ["Sleep protected", sleepHours(activeResult.metrics) + ", " + sleepDetail(activeResult.metrics).toLowerCase()]
     ];
     const courseRows = activeResult.courseOutcomes.map(function courseRow(course) {
-      return "<tr><td>" + escapeHtml(course.name) + "</td><td>Day " + course.examDay + "</td><td>" + percent(course.recallPercent) + "</td><td>" + percent(course.targetRecall * 100, 0) + "</td></tr>";
+      return "<tr><td>" + escapeHtml(course.name) + "</td><td>" + escapeHtml(dayLabel(course.examDay)) + "</td><td>" + percent(course.recallPercent) + "</td><td>" + percent(course.targetRecall * 100, 0) + "</td></tr>";
     }).join("");
     const blocksByDay = new Map();
     activeResult.blocks.forEach(function groupBlock(block) {
@@ -1508,9 +1993,9 @@
     });
     const blockRows = Array.from(blocksByDay.keys()).sort(function byDay(a, b) { return a - b; }).map(function dayRow(day) {
       const plan = blocksByDay.get(day).map(function blockText(block) {
-        return escapeHtml(block.start + "-" + block.end + " " + block.courseName + ": " + block.topicName);
+        return escapeHtml((block.done ? CHECK_MARK + " " : "") + block.start + "-" + block.end + " " + block.courseName + ": " + block.topicName);
       }).join("; ");
-      return "<tr><td>" + engine.dateForPlanDay(state.workspace.meta.startDate, day) + "</td><td>Day " + day + "</td><td>" + plan + "</td></tr>";
+      return "<tr><td>" + escapeHtml(dayLabel(day)) + "</td><td>Day " + day + "</td><td>" + plan + "</td></tr>";
     }).join("");
     const podPrint = podResult && podResult.matches.length ? "<h2>Peer teaching</h2><p>" + podResult.matches.map(function matchText(match) {
       return escapeHtml(dayNames[match.day] + " " + match.start + " " + match.teacherName + " teaches " + match.learnerName + " " + match.topic);
@@ -1530,11 +2015,25 @@
       state.presetId = elements.presetSelect.value;
       state.workspace = defaultWorkspace();
       state.selectedDay = 0;
+      progressNote = "";
       state.curveCourse = "all";
       markUserEdit();
       renderCourseEditor();
       renderPodEditor();
       recompute(false);
+    });
+    elements.startDate.addEventListener("change", function onStartDate() {
+      const chosen = elements.startDate.value;
+      if (chosen && chosen < elements.startDate.min) {
+        return; // The year is still being typed, such as 0002 on the way to 2026.
+      }
+      // A cleared date is an empty string, which validation reports as an unsaved draft.
+      state.workspace.meta.startDate = chosen ? startOfChosenWeek(chosen) : "";
+      progressNote = "";
+      scheduleRecompute();
+    });
+    elements.startDate.addEventListener("blur", function onStartDateBlur() {
+      elements.startDate.value = state.workspace.meta.startDate;
     });
     elements.strategyButtons.forEach(function eachStrategy(button) {
       button.addEventListener("click", function onStrategy() {
@@ -1689,10 +2188,15 @@
       const region = timelineRegions.find(function findRegion(item) { return x >= item.x0 && x <= item.x1; });
       if (region) {
         state.selectedDay = region.day;
+        progressNote = "";
         drawTimeline();
         renderDayInspector();
       }
     });
+    elements.dayInspector.addEventListener("click", handleProgressClick);
+    elements.copyInviteButton.addEventListener("click", copyInviteLink);
+    elements.inviteBanner.addEventListener("click", handleInviteClick);
+    window.addEventListener("hashchange", readInviteFromLocation);
     elements.timelineCanvas.addEventListener("keydown", function onTimelineKey(event) {
       if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
         return;
@@ -1700,6 +2204,7 @@
       event.preventDefault();
       const direction = event.key === "ArrowRight" ? 1 : -1;
       state.selectedDay = Math.max(0, Math.min(examHorizon(), state.selectedDay + direction));
+      progressNote = "";
       drawTimeline();
       renderDayInspector();
     });
@@ -1719,6 +2224,11 @@
     });
     elements.courseEditor.addEventListener("input", function onCourseInput(event) {
       updateCourseField(event.target);
+    });
+    elements.courseEditor.addEventListener("change", function onCourseChange(event) {
+      if (event.target.tagName === "SELECT") {
+        updateCourseField(event.target);
+      }
     });
     elements.courseEditor.addEventListener("click", function onCourseClick(event) {
       if (event.target.matches("button[data-action]")) {
@@ -1759,6 +2269,10 @@
       if (!student) {
         return;
       }
+      if (action.dataset.podAction === "add-window") {
+        addFreeWindow(card);
+        return;
+      }
       if (action.dataset.podAction === "add-confidence") {
         const current = readConfidenceRows(card);
         const nextTopic = podTopicNames().find(function unused(name) { return !Object.prototype.hasOwnProperty.call(current, name); }) || "New topic";
@@ -1784,6 +2298,13 @@
     elements.exportJsonButton.addEventListener("click", function onExportJson() {
       const validation = engine.validateWorkspace(state.workspace);
       elements.jsonIo.value = validation.valid ? engine.exportWorkspaceJSON(validation.workspace) : JSON.stringify(state.workspace, null, 2);
+      if (validation.valid) {
+        // Import is stricter than autosave about finished blocks, so say so before the file leaves.
+        const importable = engine.validateWorkspace(validation.workspace, { strictProgress: true });
+        if (!importable.valid) {
+          renderValidation(podDraftErrorList().concat("This export will not import again until these finished blocks match the plan.", importable.errors));
+        }
+      }
       elements.jsonIo.focus();
       elements.jsonIo.select();
     });
@@ -1794,6 +2315,7 @@
         return;
       }
       state.workspace = imported.workspace;
+      progressNote = "";
       state.presetId = typeof state.workspace.meta.presetId === "string" && presets.factories[state.workspace.meta.presetId] ? state.workspace.meta.presetId : state.presetId;
       markUserEdit();
       renderCourseEditor();
@@ -1861,6 +2383,7 @@
       state.selectedDay = 0;
       state.curveCourse = "all";
       state.workspace = defaultWorkspace();
+      progressNote = "";
       lastValidWorkspace = null;
       storageLocked = false;
       storageWarning = "";
@@ -1891,6 +2414,7 @@
   renderCourseEditor();
   renderPodEditor();
   recompute(false);
+  readInviteFromLocation();
 
   if ("serviceWorker" in navigator && window.location.protocol !== "file:") {
     window.addEventListener("load", function registerServiceWorker() {

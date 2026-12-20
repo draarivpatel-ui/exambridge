@@ -24,6 +24,7 @@
     minSpacingMinutes: 120,
     cramWindowHours: 30,
     examHour: 9,
+    examDurationMinutes: 90,
     startDate: "2026-01-05"
   });
 
@@ -290,7 +291,250 @@
     return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
   }
 
-  function validateWorkspace(input) {
+  // Real-world progress: blocks the student finished ("completed"), days they cannot study
+  // ("skippedDays"), and the first day still open for new study after a missed day
+  // ("replanFromDay"). Completed blocks before replanFromDay are fixed history; the
+  // optimizer re-plans only the days that are still ahead.
+  const MAX_COMPLETED_BLOCKS = 400;
+
+  function validateProgressSection(inputProgress, courses, errors) {
+    if (!isPlainObject(inputProgress)) {
+      errors.push("progress must be an object when present");
+      return null;
+    }
+    Object.keys(inputProgress).forEach(function checkKey(key) {
+      if (key !== "completed" && key !== "skippedDays" && key !== "replanFromDay") {
+        errors.push("progress." + key + " is not a known progress field");
+      }
+    });
+    const replanFromDay = inputProgress.replanFromDay == null ? 0 : inputProgress.replanFromDay;
+    if (!Number.isInteger(replanFromDay) || replanFromDay < 0 || replanFromDay > 22) {
+      errors.push("progress.replanFromDay must be an integer in the range 0..22");
+    }
+    const skippedDays = [];
+    if (inputProgress.skippedDays != null) {
+      if (!Array.isArray(inputProgress.skippedDays) || inputProgress.skippedDays.length > 22) {
+        errors.push("progress.skippedDays must be an array of at most 22 days");
+      } else {
+        inputProgress.skippedDays.forEach(function checkDay(day, index) {
+          if (!Number.isInteger(day) || day < 0 || day > 21) {
+            errors.push("progress.skippedDays[" + index + "] must be an integer in the range 0..21");
+          } else if (skippedDays.includes(day)) {
+            errors.push("progress.skippedDays[" + index + "] repeats day " + day);
+          } else {
+            skippedDays.push(day);
+          }
+        });
+      }
+    }
+    const completed = [];
+    if (inputProgress.completed != null) {
+      if (!Array.isArray(inputProgress.completed) || inputProgress.completed.length > MAX_COMPLETED_BLOCKS) {
+        errors.push("progress.completed must be an array of at most " + MAX_COMPLETED_BLOCKS + " blocks");
+      } else {
+        const courseById = new Map(courses.map(function pair(course) { return [course.id, course]; }));
+        inputProgress.completed.forEach(function checkBlock(block, index) {
+          const path = "progress.completed[" + index + "]";
+          if (!isPlainObject(block)) {
+            errors.push(path + " must be an object");
+            return;
+          }
+          if (!Number.isInteger(block.day) || block.day < 0 || block.day > 21) {
+            errors.push(path + ".day must be an integer in the range 0..21");
+            return;
+          }
+          if (!Number.isInteger(block.startMin) || block.startMin < 0 || block.startMin >= DAY_MINUTES) {
+            errors.push(path + ".startMin must be an integer minute in the range 0..1439");
+            return;
+          }
+          if (!Number.isInteger(block.minutes) || block.minutes < 15 || block.minutes > 240 || block.startMin + block.minutes > DAY_MINUTES) {
+            errors.push(path + ".minutes must be an integer in the range 15..240 that ends by midnight");
+            return;
+          }
+          const course = courseById.get(block.courseId);
+          const topic = course ? course.topics.find(function findTopic(item) { return item.id === block.topicId; }) : null;
+          if (!course || !topic) {
+            errors.push(path + " must name an existing courseId and topicId");
+            return;
+          }
+          const endTimeDays = (block.day * DAY_MINUTES + block.startMin + block.minutes) / DAY_MINUTES;
+          if (finiteNumber(course.examHour) && endTimeDays > courseExamTime(course) + EPSILON) {
+            errors.push(path + " ends after the " + course.name + " exam; clear progress or move the exam");
+            return;
+          }
+          completed.push({
+            day: block.day,
+            startMin: block.startMin,
+            minutes: block.minutes,
+            courseId: block.courseId,
+            topicId: block.topicId
+          });
+        });
+        completed.sort(function byTime(a, b) {
+          return a.day - b.day || a.startMin - b.startMin || a.courseId.localeCompare(b.courseId) || a.topicId.localeCompare(b.topicId);
+        });
+        for (let index = 1; index < completed.length; index += 1) {
+          const previous = completed[index - 1];
+          const current = completed[index];
+          if (current.day === previous.day && current.startMin < previous.startMin + previous.minutes) {
+            errors.push("progress.completed has overlapping blocks on day " + current.day);
+            break;
+          }
+        }
+      }
+    }
+    completed.forEach(function checkDayOff(entry) {
+      if (skippedDays.includes(entry.day)) {
+        errors.push("progress.completed has a finished block on day off " + entry.day);
+      }
+    });
+    skippedDays.sort(function byDay(a, b) { return a - b; });
+    return { completed, replanFromDay, skippedDays };
+  }
+
+  // Where a finished block disagrees with the day it sits on. Returns reason codes in a fixed
+  // order: "no-availability", "sleep", "exam", "blocked", "window".
+  function finishedBlockConflicts(workspace, entry) {
+    const startMin = entry.startMin;
+    const endMin = entry.startMin + entry.minutes;
+    function overlaps(busy) {
+      return startMin < busy.endMin && busy.startMin < endMin;
+    }
+    const reasons = [];
+    const open = openMinuteWindowsByDay(workspace).get(entry.day);
+    if (!open) {
+      reasons.push("no-availability");
+    }
+    if (startMin < minutesFromHour(workspace.settings.morningHour) || endMin > minutesFromHour(sleepCutoffHour(workspace.settings))) {
+      reasons.push("sleep");
+    }
+    if ((examMinutesByDay(workspace).get(entry.day) || []).some(overlaps)) {
+      reasons.push("exam");
+    }
+    if ((commitmentMinutesByDay(workspace).get(entry.day) || []).some(overlaps)) {
+      reasons.push("blocked");
+    }
+    if (open && !reasons.length && !open.some(function contains(window) { return startMin >= window.startMin && endMin <= window.endMin; })) {
+      reasons.push("window");
+    }
+    return reasons;
+  }
+
+  // Import-only checks: a finished block in a shared or hand-edited file must be one this
+  // workspace could really have scheduled.
+  function progressScheduleErrors(workspace) {
+    const errors = [];
+    const completed = workspace.progress ? workspace.progress.completed : [];
+    const reasonText = {
+      "no-availability": "is on a day with no availability entry",
+      sleep: "falls inside protected sleep time",
+      exam: "overlaps an exam",
+      blocked: "overlaps a blocked commitment",
+      window: "is outside that day's free time"
+    };
+    const minutesByDay = new Map();
+    completed.forEach(function checkEntry(entry, index) {
+      const path = "progress.completed[" + index + "] (day " + entry.day + " at " + hourLabel(entry.startMin) + ")";
+      finishedBlockConflicts(workspace, entry).forEach(function addReason(reason) {
+        errors.push(path + " " + reasonText[reason]);
+      });
+      if (entry.minutes !== workspace.settings.blockMinutes) {
+        errors.push(path + " lasts " + entry.minutes + " minutes but settings.blockMinutes is " + workspace.settings.blockMinutes);
+      }
+      minutesByDay.set(entry.day, (minutesByDay.get(entry.day) || 0) + entry.minutes);
+    });
+    const availability = availabilityByDay(workspace);
+    minutesByDay.forEach(function checkCap(minutes, day) {
+      const entry = availability.get(day);
+      const cap = entry ? Math.min(workspace.settings.maxDailyStudyMinutes, entry.maxMinutes) : 0;
+      if (entry && minutes > cap) {
+        errors.push("progress.completed has " + minutes + " finished minutes on day " + day + ", above that day's cap of " + cap);
+      }
+    });
+    return errors;
+  }
+
+  // Shared strict study-pod rules for workspaces and #pod= invite links.
+  function validatePodSection(inputPod, errors) {
+    const pod = { students: [] };
+    if (inputPod != null) {
+      if (!isPlainObject(inputPod) || !Array.isArray(inputPod.students)) {
+        errors.push("pod.students must be an array when pod is present");
+      } else {
+        if (inputPod.students.length !== 0 && (inputPod.students.length < 2 || inputPod.students.length > 6)) {
+          errors.push("pod.students must contain 0 or 2..6 students");
+        }
+        const studentIds = new Set();
+        inputPod.students.forEach(function validateStudent(student, index) {
+          const path = "pod.students[" + index + "]";
+          if (!isPlainObject(student)) {
+            errors.push(path + " must be an object");
+            return;
+          }
+          const id = asString(student.id) || "student_" + (index + 1);
+          const name = asString(student.name);
+          if (!/^[-A-Za-z0-9_ ]{1,48}$/.test(id)) {
+            errors.push(path + ".id must use only letters, numbers, spaces, hyphens, or underscores");
+          }
+          if (studentIds.has(id)) {
+            errors.push(path + ".id must be unique");
+          }
+          studentIds.add(id);
+          if (!name || name.length > 60 || hasControlCharacters(name)) {
+            errors.push(path + ".name must be a printable non-empty string of at most 60 characters");
+          }
+          const freeWindows = [];
+          if (!Array.isArray(student.freeWindows) || student.freeWindows.length === 0) {
+            errors.push(path + ".freeWindows must be a non-empty array");
+          } else {
+            if (student.freeWindows.length > 40) {
+              errors.push(path + ".freeWindows may contain at most 40 entries");
+            }
+            student.freeWindows.forEach(function validateFreeWindow(window, windowIndex) {
+              const windowPath = path + ".freeWindows[" + windowIndex + "]";
+              if (!isPlainObject(window) || !Number.isInteger(window.day) || window.day < 0 || window.day > 6) {
+                errors.push(windowPath + ".day must be an integer in the range 0..6");
+                return;
+              }
+              if (!finiteNumber(window.start) || !finiteNumber(window.end) || window.start < 0 || window.end > 24 || window.end <= window.start) {
+                errors.push(windowPath + " must satisfy 0 <= start < end <= 24");
+                return;
+              }
+              freeWindows.push({ day: window.day, start: window.start, end: window.end });
+            });
+          }
+          const confidence = {};
+          if (!isPlainObject(student.confidence) || Object.keys(student.confidence).length === 0) {
+            errors.push(path + ".confidence must be a non-empty object");
+          } else {
+            if (Object.keys(student.confidence).length > 40) {
+              errors.push(path + ".confidence may contain at most 40 topics");
+            }
+            Object.keys(student.confidence).sort().forEach(function validateConfidence(topicName) {
+              const value = student.confidence[topicName];
+              if (!topicName || topicName.length > 80 || hasControlCharacters(topicName)) {
+                errors.push(path + ".confidence contains an invalid printable topic name");
+                return;
+              }
+              if (!finiteNumber(value) || value < 1 || value > 5) {
+                errors.push(path + ".confidence." + topicName + " must be in the range 1..5");
+                return;
+              }
+              confidence[topicName] = round(value, 3);
+            });
+          }
+          pod.students.push({ id, name, freeWindows, confidence });
+        });
+      }
+    }
+
+    return pod;
+  }
+
+  // options.strictProgress also checks finished blocks against the schedule itself. Imports use
+  // it; the student's own live or autosaved plan does not, because a block they really finished
+  // must survive a later change to their sleep or free hours.
+  function validateWorkspace(input, options) {
     const errors = [];
     scanHostileKeys(input, "workspace", errors);
     if (errors.length > 0) {
@@ -391,12 +635,19 @@
         if (!finiteNumber(examHour) || examHour < 0 || examHour > 23.75) {
           errors.push(path + ".examHour must be in the range 0..23.75");
         }
+        if (course.examDurationMinutes != null && (!Number.isInteger(course.examDurationMinutes) || course.examDurationMinutes < 15 || course.examDurationMinutes > 480)) {
+          errors.push(path + ".examDurationMinutes must be an integer in the range 15..480");
+        }
         if (!finiteNumber(course.weight) || course.weight <= 0 || course.weight > 100) {
-          errors.push(path + ".weight must be in the range 0..100");
+          errors.push(path + ".weight must be greater than 0 and at most 100");
         }
         const targetRecall = course.targetRecall == null ? 0.82 : course.targetRecall;
         if (!finiteNumber(targetRecall) || targetRecall <= 0 || targetRecall > 1) {
-          errors.push(path + ".targetRecall must be in the range 0..1");
+          errors.push(path + ".targetRecall must be greater than 0 and at most 1");
+        }
+        const shortName = course.shortName == null ? null : asString(course.shortName);
+        if (course.shortName != null && (!shortName || shortName.length > 12 || hasControlCharacters(shortName))) {
+          errors.push(path + ".shortName must be a printable non-empty string of at most 12 characters");
         }
         const topics = [];
         const topicIds = new Set();
@@ -436,11 +687,11 @@
             }
             const topicWeight = topic.weight == null ? 1 : topic.weight;
             if (!finiteNumber(topicWeight) || topicWeight <= 0 || topicWeight > 20) {
-              errors.push(topicPath + ".weight must be in the range 0..20");
+              errors.push(topicPath + ".weight must be greater than 0 and at most 20");
             }
             const topicTargetRecall = topic.targetRecall == null ? null : topic.targetRecall;
             if (topicTargetRecall != null && (!finiteNumber(topicTargetRecall) || topicTargetRecall <= 0 || topicTargetRecall > 1)) {
-              errors.push(topicPath + ".targetRecall must be in the range 0..1");
+              errors.push(topicPath + ".targetRecall must be greater than 0 and at most 1");
             }
             const normalizedTopic = {
               id: topicId,
@@ -456,7 +707,7 @@
             topics.push(normalizedTopic);
           });
         }
-        courses.push({
+        const normalizedCourse = {
           id,
           name,
           examDay: course.examDay,
@@ -464,7 +715,14 @@
           weight: course.weight,
           targetRecall,
           topics
-        });
+        };
+        if (shortName) {
+          normalizedCourse.shortName = shortName;
+        }
+        if (course.examDurationMinutes != null) {
+          normalizedCourse.examDurationMinutes = course.examDurationMinutes;
+        }
+        courses.push(normalizedCourse);
       });
     }
 
@@ -551,77 +809,8 @@
       }
     }
 
-    const pod = { students: [] };
-    if (input.pod != null) {
-      if (!isPlainObject(input.pod) || !Array.isArray(input.pod.students)) {
-        errors.push("pod.students must be an array when pod is present");
-      } else {
-        if (input.pod.students.length !== 0 && (input.pod.students.length < 2 || input.pod.students.length > 6)) {
-          errors.push("pod.students must contain 0 or 2..6 students");
-        }
-        const studentIds = new Set();
-        input.pod.students.forEach(function validateStudent(student, index) {
-          const path = "pod.students[" + index + "]";
-          if (!isPlainObject(student)) {
-            errors.push(path + " must be an object");
-            return;
-          }
-          const id = asString(student.id) || "student_" + (index + 1);
-          const name = asString(student.name);
-          if (!/^[-A-Za-z0-9_ ]{1,48}$/.test(id)) {
-            errors.push(path + ".id must use only letters, numbers, spaces, hyphens, or underscores");
-          }
-          if (studentIds.has(id)) {
-            errors.push(path + ".id must be unique");
-          }
-          studentIds.add(id);
-          if (!name || name.length > 60 || hasControlCharacters(name)) {
-            errors.push(path + ".name must be a printable non-empty string of at most 60 characters");
-          }
-          const freeWindows = [];
-          if (!Array.isArray(student.freeWindows) || student.freeWindows.length === 0) {
-            errors.push(path + ".freeWindows must be a non-empty array");
-          } else {
-            if (student.freeWindows.length > 40) {
-              errors.push(path + ".freeWindows may contain at most 40 entries");
-            }
-            student.freeWindows.forEach(function validateFreeWindow(window, windowIndex) {
-              const windowPath = path + ".freeWindows[" + windowIndex + "]";
-              if (!isPlainObject(window) || !Number.isInteger(window.day) || window.day < 0 || window.day > 6) {
-                errors.push(windowPath + ".day must be an integer in the range 0..6");
-                return;
-              }
-              if (!finiteNumber(window.start) || !finiteNumber(window.end) || window.start < 0 || window.end > 24 || window.end <= window.start) {
-                errors.push(windowPath + " must satisfy 0 <= start < end <= 24");
-                return;
-              }
-              freeWindows.push({ day: window.day, start: window.start, end: window.end });
-            });
-          }
-          const confidence = {};
-          if (!isPlainObject(student.confidence) || Object.keys(student.confidence).length === 0) {
-            errors.push(path + ".confidence must be a non-empty object");
-          } else {
-            if (Object.keys(student.confidence).length > 40) {
-              errors.push(path + ".confidence may contain at most 40 topics");
-            }
-            Object.keys(student.confidence).sort().forEach(function validateConfidence(topicName) {
-              const value = student.confidence[topicName];
-              if (!topicName || topicName.length > 80 || hasControlCharacters(topicName)) {
-                errors.push(path + ".confidence contains an invalid printable topic name");
-                return;
-              }
-              if (!finiteNumber(value) || value < 1 || value > 5) {
-                errors.push(path + ".confidence." + topicName + " must be in the range 1..5");
-                return;
-              }
-              confidence[topicName] = round(value, 3);
-            });
-          }
-          pod.students.push({ id, name, freeWindows, confidence });
-        });
-      }
-    }
+    const pod = validatePodSection(input.pod, errors);
+    const progress = input.progress == null ? null : validateProgressSection(input.progress, courses, errors);
 
     if (errors.length > 0) {
       return { valid: false, errors: errors.slice().sort(), workspace: null };
@@ -631,7 +820,7 @@
       meta,
       settings,
       courses: courses.map(function sortCourse(course) {
-        return {
+        const output = {
           id: course.id,
           name: course.name,
           examDay: course.examDay,
@@ -640,6 +829,13 @@
           targetRecall: course.targetRecall,
           topics: course.topics
         };
+        if (course.shortName) {
+          output.shortName = course.shortName;
+        }
+        if (course.examDurationMinutes != null) {
+          output.examDurationMinutes = course.examDurationMinutes;
+        }
+        return output;
       }),
       availability: availability.slice().sort(function byDay(a, b) { return a.day - b.day; }),
       blocked: blocked.slice().sort(function byBlocked(a, b) {
@@ -647,6 +843,15 @@
       }),
       pod
     });
+    if (progress) {
+      workspace.progress = canonicalValue(progress);
+    }
+    if (options && options.strictProgress) {
+      const conflicts = progressScheduleErrors(workspace);
+      if (conflicts.length) {
+        return { valid: false, errors: conflicts.sort(), workspace: null };
+      }
+    }
     return { valid: true, errors: [], workspace };
   }
 
@@ -672,7 +877,7 @@
     } catch (error) {
       return { valid: false, errors: ["JSON parse error: " + error.message], workspace: null, json: "" };
     }
-    const result = validateWorkspace(parsed);
+    const result = validateWorkspace(parsed, { strictProgress: true });
     if (!result.valid) {
       return { valid: false, errors: result.errors, workspace: null, json: "" };
     }
@@ -753,17 +958,21 @@
     return map;
   }
 
-  function blockedByDay(workspace) {
+  function addMinuteWindow(map, day, window) {
+    if (!map.has(day)) {
+      map.set(day, []);
+    }
+    map.get(day).push(window);
+  }
+
+  function commitmentMinutesByDay(workspace) {
     const map = new Map();
     workspace.blocked.forEach(function eachBlocked(block) {
-      if (!map.has(block.day)) {
-        map.set(block.day, []);
-      }
       // Round blocked time strictly outward so even a commitment straddling a minute boundary
       // (such as 8.5 - 1e-9 to 8.5 + 1e-9 hours) never loses either side of the boundary.
       const startMin = Math.floor(block.start * 60);
       const endMin = Math.max(startMin + 1, Math.ceil(block.end * 60));
-      map.get(block.day).push({
+      addMinuteWindow(map, block.day, {
         startMin,
         endMin,
         label: block.label
@@ -772,16 +981,36 @@
     return map;
   }
 
-  const freeMinuteWindowsCache = new WeakMap();
+  // Every exam occupies its whole sitting (90 minutes unless the course sets
+  // examDurationMinutes), rounded outward to whole minutes. One that runs past midnight also
+  // blocks the start of the next day.
+  function examMinutesByDay(workspace) {
+    const map = new Map();
+    workspace.courses.forEach(function eachExam(course) {
+      const duration = course.examDurationMinutes || DEFAULTS.examDurationMinutes;
+      const startMin = Math.floor(course.examHour * 60 + EPSILON);
+      const endMin = Math.ceil(course.examHour * 60 + duration - EPSILON);
+      const label = "Exam: " + course.name;
+      addMinuteWindow(map, course.examDay, { startMin, endMin: Math.min(DAY_MINUTES, endMin), label });
+      if (endMin > DAY_MINUTES) {
+        addMinuteWindow(map, course.examDay + 1, { startMin: 0, endMin: endMin - DAY_MINUTES, label });
+      }
+    });
+    return map;
+  }
 
-  function freeMinuteWindowsByDay(workspace) {
-    const cached = freeMinuteWindowsCache.get(workspace);
-    if (cached) {
-      return cached;
-    }
+  function blockedByDay(workspace) {
+    const map = commitmentMinutesByDay(workspace);
+    examMinutesByDay(workspace).forEach(function addExams(windows, day) {
+      windows.forEach(function addExam(window) { addMinuteWindow(map, day, window); });
+    });
+    return map;
+  }
+
+  // Open time per day after sleep, commitments, and exams, before dropping short pieces.
+  function openMinuteWindowsByDay(workspace) {
     const availability = availabilityByDay(workspace);
     const blocked = blockedByDay(workspace);
-    const blockMinutes = workspace.settings.blockMinutes;
     const cutoffMinutes = minutesFromHour(sleepCutoffHour(workspace.settings));
     const morningMinutes = minutesFromHour(workspace.settings.morningHour);
     const byDay = new Map();
@@ -816,10 +1045,24 @@
       }).filter(function nonEmpty(window) {
         return window.endMin > window.startMin;
       });
-      const free = subtractMinuteWindows(mergeMinuteWindows(trimmed), blocked.get(day) || []).filter(function fitsBlock(window) {
+      byDay.set(day, subtractMinuteWindows(mergeMinuteWindows(trimmed), blocked.get(day) || []));
+    });
+    return byDay;
+  }
+
+  const freeMinuteWindowsCache = new WeakMap();
+
+  function freeMinuteWindowsByDay(workspace) {
+    const cached = freeMinuteWindowsCache.get(workspace);
+    if (cached) {
+      return cached;
+    }
+    const blockMinutes = workspace.settings.blockMinutes;
+    const byDay = new Map();
+    openMinuteWindowsByDay(workspace).forEach(function keepUsable(windows, day) {
+      byDay.set(day, windows.filter(function fitsBlock(window) {
         return window.endMin - window.startMin >= blockMinutes;
-      });
-      byDay.set(day, free);
+      }));
     });
     freeMinuteWindowsCache.set(workspace, byDay);
     return byDay;
@@ -849,7 +1092,7 @@
       });
       dailyCapCache.set(workspace, caps);
     }
-    return caps.get(day) || 0;
+    return Math.max(caps.get(day) || 0, pinnedInfo(workspace).minutesByDay.get(day) || 0);
   }
 
   function gcdInt(a, b) {
@@ -910,10 +1153,13 @@
     const availability = availabilityByDay(workspace);
     const blockMinutes = workspace.settings.blockMinutes;
     const horizon = maxExamDay(workspace);
+    const progress = workspace.progress || null;
+    const firstOpenDay = progress ? progress.replanFromDay : 0;
+    const skippedDays = new Set(progress ? progress.skippedDays : []);
     const slots = [];
-    for (let day = 0; day <= horizon; day += 1) {
+    for (let day = firstOpenDay; day <= horizon; day += 1) {
       const entry = availability.get(day);
-      if (!entry || Math.min(workspace.settings.maxDailyStudyMinutes, entry.maxMinutes) < blockMinutes) {
+      if (skippedDays.has(day) || !entry || Math.min(workspace.settings.maxDailyStudyMinutes, entry.maxMinutes) < blockMinutes) {
         continue;
       }
       (freeByDay.get(day) || []).forEach(function eachFree(window) {
@@ -934,10 +1180,32 @@
         });
       });
     }
-    slots.sort(function byTime(a, b) {
+    const pinned = pinnedInfo(workspace);
+    let output = slots;
+    if (pinned.count) {
+      const pinnedSlots = Array.from(pinned.bySlot.values()).map(function pick(item) { return item.slot; });
+      output = slots.filter(function noOverlap(slot) {
+        return !pinnedSlots.some(function overlaps(pinnedSlot) {
+          return pinnedSlot.day === slot.day && slot.startMin < pinnedSlot.endMin && pinnedSlot.startMin < slot.endMin;
+        });
+      }).concat(pinnedSlots.map(function publicPinned(pinnedSlot) {
+        return {
+          id: pinnedSlot.id,
+          day: pinnedSlot.day,
+          startMin: pinnedSlot.startMin,
+          endMin: pinnedSlot.endMin,
+          minutes: pinnedSlot.minutes,
+          startHour: round(pinnedSlot.startMin / 60, 4),
+          endHour: round(pinnedSlot.endMin / 60, 4),
+          startTimeDays: pinnedSlot.startTimeDays,
+          endTimeDays: pinnedSlot.endTimeDays
+        };
+      }));
+    }
+    output.sort(function byTime(a, b) {
       return a.startTimeDays - b.startTimeDays || a.id.localeCompare(b.id);
     });
-    return slots;
+    return output;
   }
 
   function normalizeCandidateSlots(slots) {
@@ -995,19 +1263,142 @@
       });
     });
     topics.sort(function byKey(a, b) { return a.key.localeCompare(b.key); });
-    return topics;
-  }
-
-  function initialTopicStates(workspace) {
-    const states = new Map();
-    topicCatalog(workspace).forEach(function eachTopic(topic) {
-      states.set(topic.key, {
+    const historyByKey = new Map();
+    progressHistory(workspace).forEach(function groupHistory(entry) {
+      const key = topicKey(entry.courseId, entry.topicId);
+      if (!historyByKey.has(key)) {
+        historyByKey.set(key, []);
+      }
+      historyByKey.get(key).push(entry);
+    });
+    topics.forEach(function seedTopic(topic) {
+      const state = {
         key: topic.key,
         stability: topic.initialStability,
         lastReviewTime: topic.lastReviewDay,
         reviewCount: 0,
         reviewLog: []
+      };
+      (historyByKey.get(topic.key) || []).forEach(function applyHistory(entry) {
+        applyReviewToState(topic, state, historySlot(entry));
       });
+      topic.seed = state;
+    });
+    return topics;
+  }
+
+  // Completed blocks before replanFromDay already happened, so they seed each topic's memory
+  // state instead of being re-optimized. They always precede every open slot in time.
+  function progressHistory(workspace) {
+    const progress = workspace.progress;
+    if (!progress || !progress.completed.length) {
+      return [];
+    }
+    return progress.completed.filter(function beforeReplan(entry) {
+      return entry.day < progress.replanFromDay;
+    });
+  }
+
+  // Completed blocks on days still open (on or after replanFromDay) are pinned: they keep their
+  // exact slot in every strategy, count toward that day's cap, block overlapping slots, and are
+  // never moved by local search, so a later edit can never make a finished block disappear.
+  const pinnedCache = new WeakMap();
+
+  function pinnedInfo(workspace) {
+    let info = pinnedCache.get(workspace);
+    if (info) {
+      return info;
+    }
+    const bySlot = new Map();
+    const byKey = new Map();
+    const minutesByDay = new Map();
+    const progress = workspace.progress;
+    if (progress) {
+      progress.completed.forEach(function pinEntry(entry) {
+        if (entry.day < progress.replanFromDay) {
+          return;
+        }
+        const key = topicKey(entry.courseId, entry.topicId);
+        const slot = historySlot(entry);
+        bySlot.set(entry.day + "|" + entry.startMin + "|" + entry.minutes, { key, entry, slot });
+        if (!byKey.has(key)) {
+          byKey.set(key, []);
+        }
+        byKey.get(key).push(slot);
+        minutesByDay.set(entry.day, (minutesByDay.get(entry.day) || 0) + entry.minutes);
+      });
+    }
+    // Slot objects are memoized by identity; slot fields are never mutated after creation.
+    info = { bySlot, byKey, minutesByDay, count: bySlot.size, slotMemo: new WeakMap() };
+    pinnedCache.set(workspace, info);
+    return info;
+  }
+
+  function pinnedKeyForSlot(workspace, slot) {
+    const info = pinnedInfo(workspace);
+    if (!info.count) {
+      return null;
+    }
+    if (info.slotMemo.has(slot)) {
+      return info.slotMemo.get(slot);
+    }
+    const pinned = info.bySlot.get(slot.day + "|" + slot.startMin + "|" + slot.minutes);
+    const key = pinned ? pinned.key : null;
+    info.slotMemo.set(slot, key);
+    return key;
+  }
+
+  // Daily minutes start pre-loaded with pinned blocks, so a flexible block placed earlier in the
+  // day can never squeeze out a finished block later that day.
+  function initialUsedMinutes(workspace) {
+    return new Map(pinnedInfo(workspace).minutesByDay);
+  }
+
+  // A flexible review must keep minimum spacing from every pinned review of the same topic,
+  // before or after it.
+  function respectsPinnedSpacing(workspace, slot, key) {
+    const pinnedSlots = pinnedInfo(workspace).byKey.get(key);
+    if (!pinnedSlots) {
+      return true;
+    }
+    const spacingDays = workspace.settings.minSpacingMinutes / DAY_MINUTES;
+    return pinnedSlots.every(function farEnough(pinned) {
+      return Math.abs(pinned.endTimeDays - slot.endTimeDays) + EPSILON / DAY_MINUTES >= spacingDays;
+    });
+  }
+
+  function historySlot(entry) {
+    const endMin = entry.startMin + entry.minutes;
+    return {
+      id: "done_d" + entry.day + "_" + entry.startMin + "_" + entry.courseId + "_" + entry.topicId,
+      day: entry.day,
+      startMin: entry.startMin,
+      endMin,
+      minutes: entry.minutes,
+      startTimeDays: (entry.day * DAY_MINUTES + entry.startMin) / DAY_MINUTES,
+      endTimeDays: (entry.day * DAY_MINUTES + endMin) / DAY_MINUTES
+    };
+  }
+
+  function completedBlockId(entry) {
+    return entry.day + "|" + entry.startMin + "|" + entry.minutes + "|" + entry.courseId + "|" + entry.topicId;
+  }
+
+  function seedStateFor(topic) {
+    const seed = topic.seed;
+    return {
+      key: topic.key,
+      stability: seed.stability,
+      lastReviewTime: seed.lastReviewTime,
+      reviewCount: seed.reviewCount,
+      reviewLog: seed.reviewLog.map(function copyLog(entry) { return Object.assign({}, entry); })
+    };
+  }
+
+  function initialTopicStates(workspace) {
+    const states = new Map();
+    topicCatalog(workspace).forEach(function eachTopic(topic) {
+      states.set(topic.key, seedStateFor(topic));
     });
     return states;
   }
@@ -1028,7 +1419,15 @@
     if (!Number.isInteger(slot.day) || !Number.isInteger(slot.startMin) || !Number.isInteger(slot.endMin) || !Number.isInteger(slot.minutes) || slot.endMin <= slot.startMin || slot.endMin - slot.startMin !== slot.minutes) {
       return false;
     }
+    const pinnedKey = pinnedKeyForSlot(workspace, slot);
+    if (pinnedKey) {
+      // A finished block already happened: it is valid exactly for its own topic.
+      return pinnedKey === key;
+    }
     if (!slotFitsWorkspaceWindow(workspace, slot)) {
+      return false;
+    }
+    if (!respectsPinnedSpacing(workspace, slot, key)) {
       return false;
     }
     if (slot.endTimeDays > topic.examTime + EPSILON) {
@@ -1099,9 +1498,44 @@
     const states = initialTopicStates(workspace);
     const orderedSlots = slots.slice().sort(function byTime(a, b) { return a.startTimeDays - b.startTimeDays || a.id.localeCompare(b.id); });
     const indexById = new Map(slots.map(function mapSlot(slot, index) { return [slot.id, index]; }));
-    const usedMinutes = new Map();
+    const usedMinutes = initialUsedMinutes(workspace);
     let latestAssignedEnd = -Infinity;
     const blocks = [];
+    progressHistory(workspace).forEach(function emitHistory(entry) {
+      const key = topicKey(entry.courseId, entry.topicId);
+      const topic = lookup.get(key);
+      const log = states.get(key).reviewLog.find(function findLog(item) {
+        return item.day === entry.day && item.startMin === entry.startMin && item.minutes === entry.minutes;
+      });
+      blocks.push({
+        slotId: log.slotId,
+        day: entry.day,
+        startMin: entry.startMin,
+        endMin: entry.startMin + entry.minutes,
+        start: hourLabel(entry.startMin),
+        end: endHourLabel(entry.startMin + entry.minutes),
+        minutes: entry.minutes,
+        courseId: topic.courseId,
+        courseName: topic.courseName,
+        topicId: topic.topicId,
+        topicName: topic.topicName,
+        key,
+        difficulty: topic.difficulty,
+        retrievabilityBefore: log.retrievabilityBefore,
+        stabilityBefore: log.stabilityBefore,
+        stabilityAfter: log.stabilityAfter,
+        done: true,
+        history: true
+      });
+    });
+    const doneMarkers = new Set();
+    if (workspace.progress) {
+      workspace.progress.completed.forEach(function markDone(entry) {
+        if (entry.day >= workspace.progress.replanFromDay) {
+          doneMarkers.add(completedBlockId(entry));
+        }
+      });
+    }
     orderedSlots.forEach(function eachSlot(slot) {
       const originalIndex = indexById.get(slot.id);
       const key = assignments[originalIndex];
@@ -1115,7 +1549,9 @@
       const state = states.get(key);
       applyReviewToState(topic, state, slot);
       latestAssignedEnd = Math.max(latestAssignedEnd, slot.endTimeDays);
-      usedMinutes.set(slot.day, (usedMinutes.get(slot.day) || 0) + slot.minutes);
+      if (!pinnedKeyForSlot(workspace, slot)) {
+        usedMinutes.set(slot.day, (usedMinutes.get(slot.day) || 0) + slot.minutes);
+      }
       blocks.push({
         slotId: slot.id,
         day: slot.day,
@@ -1132,7 +1568,9 @@
         difficulty: topic.difficulty,
         retrievabilityBefore: state.reviewLog[state.reviewLog.length - 1].retrievabilityBefore,
         stabilityBefore: state.reviewLog[state.reviewLog.length - 1].stabilityBefore,
-        stabilityAfter: state.stability
+        stabilityAfter: state.stability,
+        done: doneMarkers.has(completedBlockId({ day: slot.day, startMin: slot.startMin, minutes: slot.minutes, courseId: topic.courseId, topicId: topic.topicId })),
+        history: false
       });
     });
 
@@ -1210,7 +1648,7 @@
     slots = normalizeCandidateSlots(slots);
     const lookup = topicLookup(workspace);
     const states = initialTopicStates(workspace);
-    const usedMinutes = new Map();
+    const usedMinutes = initialUsedMinutes(workspace);
     let latestAssignedEnd = -Infinity;
     const ordered = slots.map(function mapOrder(slot, index) {
       return { slot, index };
@@ -1228,7 +1666,9 @@
       }
       applyReviewToState(lookup.get(key), states.get(key), item.slot);
       latestAssignedEnd = Math.max(latestAssignedEnd, item.slot.endTimeDays);
-      usedMinutes.set(item.slot.day, (usedMinutes.get(item.slot.day) || 0) + item.slot.minutes);
+      if (!pinnedKeyForSlot(workspace, item.slot)) {
+        usedMinutes.set(item.slot.day, (usedMinutes.get(item.slot.day) || 0) + item.slot.minutes);
+      }
     }
     return true;
   }
@@ -1264,6 +1704,13 @@
         return;
       }
       const item = ordered[position];
+      const pinnedKey = pinnedKeyForSlot(workspace, item.slot);
+      if (pinnedKey) {
+        current[item.index] = pinnedKey;
+        walk(position + 1);
+        current[item.index] = null;
+        return;
+      }
       current[item.index] = null;
       walk(position + 1);
       keys.forEach(function eachKey(key) {
@@ -1335,7 +1782,7 @@
     const slots = normalizeCandidateSlots(inputSlots);
     const lookup = topicLookup(workspace);
     const states = initialTopicStates(workspace);
-    const usedMinutes = new Map();
+    const usedMinutes = initialUsedMinutes(workspace);
     const assignments = slots.map(function empty() { return null; });
     let latestAssignedEnd = -Infinity;
     const ordered = slots.map(function mapOrder(slot, index) {
@@ -1344,6 +1791,13 @@
       return a.slot.startTimeDays - b.slot.startTimeDays || a.slot.id.localeCompare(b.slot.id);
     });
     ordered.forEach(function eachOrdered(item) {
+      const pinnedKey = pinnedKeyForSlot(workspace, item.slot);
+      if (pinnedKey) {
+        assignments[item.index] = pinnedKey;
+        applyReviewToState(lookup.get(pinnedKey), states.get(pinnedKey), item.slot);
+        latestAssignedEnd = Math.max(latestAssignedEnd, item.slot.endTimeDays);
+        return;
+      }
       if (item.slot.startTimeDays < latestAssignedEnd - EPSILON) {
         return;
       }
@@ -1384,6 +1838,9 @@
     workspace.availability.forEach(function eachAvailability(entry) {
       caps.set(entry.day, Math.max(0, Math.min(workspace.settings.maxDailyStudyMinutes, entry.maxMinutes)));
     });
+    pinnedInfo(workspace).minutesByDay.forEach(function atLeastPinned(minutes, day) {
+      caps.set(day, Math.max(caps.get(day) || 0, minutes));
+    });
     const orderedSlots = slots.map(function mapOrder(slot, index) {
       return { slot, index };
     }).sort(function byTime(a, b) {
@@ -1416,22 +1873,22 @@
     topics.forEach(function assignCoefficient(topic) {
       topic.coefficient = (topic.topicWeight / topicWeightTotals.get(topic.courseId)) * (topic.courseWeight / courseWeightTotal) * 100;
     });
-    return { topics, lookup, caps, orderedSlots, orderPositions, courses };
+    const pinnedSlotIndexes = new Set();
+    slots.forEach(function markPinned(slot, index) {
+      if (pinnedKeyForSlot(workspace, slot)) {
+        pinnedSlotIndexes.add(index);
+      }
+    });
+    return { topics, lookup, caps, orderedSlots, orderPositions, courses, pinnedSlotIndexes };
   }
 
   function fastOverallReadiness(workspace, slots, assignments, evaluationContext) {
     const context = evaluationContext || createEvaluationContext(workspace, slots);
     const states = new Map();
     context.topics.forEach(function initialState(topic) {
-      states.set(topic.key, {
-        key: topic.key,
-        stability: topic.initialStability,
-        lastReviewTime: topic.lastReviewDay,
-        reviewCount: 0,
-        reviewLog: []
-      });
+      states.set(topic.key, seedStateFor(topic));
     });
-    const usedMinutes = new Map();
+    const usedMinutes = initialUsedMinutes(workspace);
     let latestAssignedEnd = -Infinity;
     for (let position = 0; position < context.orderedSlots.length; position += 1) {
       const item = context.orderedSlots[position];
@@ -1441,6 +1898,17 @@
       }
       const topic = context.lookup.get(key);
       if (!topic || item.slot.endTimeDays > topic.examTime + EPSILON || item.slot.startTimeDays < latestAssignedEnd - EPSILON) {
+        return -1;
+      }
+      if (context.pinnedSlotIndexes.has(item.index)) {
+        if (pinnedKeyForSlot(workspace, item.slot) !== key) {
+          return -1;
+        }
+        applyReviewToState(topic, states.get(key), item.slot);
+        latestAssignedEnd = Math.max(latestAssignedEnd, item.slot.endTimeDays);
+        continue;
+      }
+      if (!respectsPinnedSpacing(workspace, item.slot, key)) {
         return -1;
       }
       const cap = context.caps.get(item.slot.day) || 0;
@@ -1477,24 +1945,26 @@
   }
 
   function evaluateTopicTimeline(workspace, slots, topic, eventIndexes, orderPositions) {
-    const state = {
-      key: topic.key,
-      stability: topic.initialStability,
-      lastReviewTime: topic.lastReviewDay,
-      reviewCount: 0,
-      reviewLog: []
-    };
+    const state = seedStateFor(topic);
     const orderedEvents = eventIndexes.slice().sort(function byPosition(a, b) {
       return orderPositions[a] - orderPositions[b];
     });
     let valid = true;
+    let previousPinned = false;
     for (let eventIndex = 0; eventIndex < orderedEvents.length; eventIndex += 1) {
       const slot = slots[orderedEvents[eventIndex]];
+      const pinned = pinnedKeyForSlot(workspace, slot) != null;
       if (slot.endTimeDays > topic.examTime + EPSILON) {
         valid = false;
         break;
       }
-      if (state.reviewCount > 0) {
+      if (pinned && pinnedKeyForSlot(workspace, slot) !== topic.key) {
+        valid = false;
+        break;
+      }
+      const bothPinned = pinned && previousPinned;
+      previousPinned = pinned;
+      if (state.reviewCount > 0 && !bothPinned) {
         const elapsedMinutes = (slot.endTimeDays - state.lastReviewTime) * DAY_MINUTES;
         if (elapsedMinutes + EPSILON < workspace.settings.minSpacingMinutes) {
           valid = false;
@@ -1653,6 +2123,9 @@
       let bestMove = null;
       let bestMoveScore = currentScore;
       for (let slotIndex = 0; slotIndex < slots.length; slotIndex += 1) {
+        if (evaluationContext.pinnedSlotIndexes.has(slotIndex)) {
+          continue;
+        }
         const original = current[slotIndex];
         for (let choiceIndex = 0; choiceIndex < choices.length; choiceIndex += 1) {
           const choice = choices[choiceIndex];
@@ -1692,7 +2165,7 @@
     const workspace = normalizeWorkspace(inputWorkspace);
     const lookup = topicLookup(workspace);
     const states = initialTopicStates(workspace);
-    const usedMinutes = new Map();
+    const usedMinutes = initialUsedMinutes(workspace);
     const assignedMinutes = new Map();
     const assignments = slots.map(function empty() { return null; });
     const keys = Array.from(lookup.keys()).sort();
@@ -1704,6 +2177,14 @@
       return a.slot.startTimeDays - b.slot.startTimeDays || a.slot.id.localeCompare(b.slot.id);
     });
     ordered.forEach(function eachSlot(item) {
+      const pinnedKey = pinnedKeyForSlot(workspace, item.slot);
+      if (pinnedKey) {
+        assignments[item.index] = pinnedKey;
+        applyReviewToState(lookup.get(pinnedKey), states.get(pinnedKey), item.slot);
+        assignedMinutes.set(pinnedKey, assignedMinutes.get(pinnedKey) + item.slot.minutes);
+        latestAssignedEnd = Math.max(latestAssignedEnd, item.slot.endTimeDays);
+        return;
+      }
       if (item.slot.startTimeDays < latestAssignedEnd - EPSILON) {
         return;
       }
@@ -1736,7 +2217,7 @@
     const workspace = normalizeWorkspace(inputWorkspace);
     const lookup = topicLookup(workspace);
     const states = initialTopicStates(workspace);
-    const usedMinutes = new Map();
+    const usedMinutes = initialUsedMinutes(workspace);
     const assignedMinutes = new Map();
     const assignments = slots.map(function empty() { return null; });
     const keys = Array.from(lookup.keys()).sort();
@@ -1748,6 +2229,14 @@
       return a.slot.startTimeDays - b.slot.startTimeDays || a.slot.id.localeCompare(b.slot.id);
     });
     ordered.forEach(function eachSlot(item) {
+      const pinnedKey = pinnedKeyForSlot(workspace, item.slot);
+      if (pinnedKey) {
+        assignments[item.index] = pinnedKey;
+        applyReviewToState(lookup.get(pinnedKey), states.get(pinnedKey), item.slot);
+        assignedMinutes.set(pinnedKey, assignedMinutes.get(pinnedKey) + item.slot.minutes);
+        latestAssignedEnd = Math.max(latestAssignedEnd, item.slot.endTimeDays);
+        return;
+      }
       if (item.slot.startTimeDays < latestAssignedEnd - EPSILON) {
         return;
       }
@@ -1835,8 +2324,11 @@
       throw new RangeError("strategy must be spaced_optimal, cram_last_minute, or equal_time");
     }
     const slots = generateCandidateSlots(workspace);
-    let optimized;
-    if (chosenStrategy === "spaced_optimal") {
+    let optimized = keepPlanWhenPinsAgree(workspace, slots, chosenStrategy);
+    if (optimized) {
+      // The plan without pins already contains every finished block, so it is reused as is:
+      // ticking a block done never reshuffles the rest of the week.
+    } else if (chosenStrategy === "spaced_optimal") {
       const totalTopics = topicCatalog(workspace).length;
       if (totalTopics <= 4 && slots.length <= 6) {
         optimized = exactOptimize(workspace, slots);
@@ -1882,7 +2374,434 @@
         return copy;
       }),
       metrics,
+      progress: summarizeProgress(workspace, simulation.blocks),
       objectiveScore: round(optimized.score, 8)
+    };
+  }
+
+  function summarizeProgress(workspace, blocks) {
+    const progress = workspace.progress || { completed: [], replanFromDay: 0, skippedDays: [] };
+    const doneBlocks = blocks.filter(function isDone(block) { return block.done; });
+    const doneMinutes = doneBlocks.reduce(function sum(total, block) { return total + block.minutes; }, 0);
+    const totalMinutes = blocks.reduce(function sum(total, block) { return total + block.minutes; }, 0);
+    return {
+      replanFromDay: progress.replanFromDay,
+      skippedDays: progress.skippedDays.slice(),
+      historyBlocks: blocks.filter(function isHistory(block) { return block.history; }).length,
+      doneBlocks: doneBlocks.length,
+      totalBlocks: blocks.length,
+      doneMinutes,
+      totalMinutes,
+      donePercent: blocks.length ? round(doneBlocks.length / blocks.length * 100, 4) : 0,
+      unmatchedCompleted: progress.completed.length - doneBlocks.length
+    };
+  }
+
+  // Zero-server study-pod invite links. The roster plus a small exam summary travel inside the
+  // URL fragment as base64url JSON, so nothing is ever sent to a server. UTF-8 and base64url are
+  // hand-written here so the codec behaves the same in every browser, Node, and bare VM sandbox.
+  const POD_INVITE_VERSION = 1;
+  const MAX_POD_INVITE_LENGTH = 6000;
+  const BASE64URL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+  function utf8Encode(text) {
+    const bytes = [];
+    for (let index = 0; index < text.length; index += 1) {
+      let code = text.charCodeAt(index);
+      if (code >= 0xD800 && code <= 0xDBFF && index + 1 < text.length) {
+        const low = text.charCodeAt(index + 1);
+        if (low >= 0xDC00 && low <= 0xDFFF) {
+          code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+          index += 1;
+        }
+      }
+      if (code >= 0xD800 && code <= 0xDFFF) {
+        code = 0xFFFD;
+      }
+      if (code < 0x80) {
+        bytes.push(code);
+      } else if (code < 0x800) {
+        bytes.push(0xC0 | (code >> 6), 0x80 | (code & 0x3F));
+      } else if (code < 0x10000) {
+        bytes.push(0xE0 | (code >> 12), 0x80 | ((code >> 6) & 0x3F), 0x80 | (code & 0x3F));
+      } else {
+        bytes.push(0xF0 | (code >> 18), 0x80 | ((code >> 12) & 0x3F), 0x80 | ((code >> 6) & 0x3F), 0x80 | (code & 0x3F));
+      }
+    }
+    return bytes;
+  }
+
+  // Strict decoder: overlong forms, surrogates, truncated sequences, and code points above
+  // U+10FFFF all return null instead of being repaired.
+  function utf8Decode(bytes) {
+    let output = "";
+    let index = 0;
+    while (index < bytes.length) {
+      const first = bytes[index];
+      let code;
+      let extra;
+      let minimum;
+      if (first < 0x80) {
+        code = first;
+        extra = 0;
+        minimum = 0;
+      } else if (first >= 0xC2 && first <= 0xDF) {
+        code = first & 0x1F;
+        extra = 1;
+        minimum = 0x80;
+      } else if (first >= 0xE0 && first <= 0xEF) {
+        code = first & 0x0F;
+        extra = 2;
+        minimum = 0x800;
+      } else if (first >= 0xF0 && first <= 0xF4) {
+        code = first & 0x07;
+        extra = 3;
+        minimum = 0x10000;
+      } else {
+        return null;
+      }
+      // A truncated sequence reads undefined past the end and is rejected below.
+      for (let step = 1; step <= extra; step += 1) {
+        const next = bytes[index + step];
+        if (next == null || (next & 0xC0) !== 0x80) {
+          return null;
+        }
+        code = (code << 6) | (next & 0x3F);
+      }
+      if (code < minimum || code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF)) {
+        return null;
+      }
+      output += String.fromCodePoint(code);
+      index += extra + 1;
+    }
+    return output;
+  }
+
+  function base64UrlEncodeBytes(bytes) {
+    let output = "";
+    for (let index = 0; index < bytes.length; index += 3) {
+      const a = bytes[index];
+      const b = index + 1 < bytes.length ? bytes[index + 1] : 0;
+      const c = index + 2 < bytes.length ? bytes[index + 2] : 0;
+      const triple = (a << 16) | (b << 8) | c;
+      output += BASE64URL_ALPHABET[(triple >> 18) & 63] + BASE64URL_ALPHABET[(triple >> 12) & 63];
+      if (index + 1 < bytes.length) {
+        output += BASE64URL_ALPHABET[(triple >> 6) & 63];
+      }
+      if (index + 2 < bytes.length) {
+        output += BASE64URL_ALPHABET[triple & 63];
+      }
+    }
+    return output;
+  }
+
+  function base64UrlDecodeBytes(text) {
+    if (typeof text !== "string" || !/^[A-Za-z0-9_-]*$/.test(text) || text.length % 4 === 1) {
+      return null;
+    }
+    const bytes = [];
+    for (let index = 0; index < text.length; index += 4) {
+      const chunk = text.slice(index, index + 4);
+      const values = chunk.split("").map(function valueOf(character) { return BASE64URL_ALPHABET.indexOf(character); });
+      const triple = (values[0] << 18) | (values[1] << 12) | ((values[2] || 0) << 6) | (values[3] || 0);
+      bytes.push((triple >> 16) & 255);
+      if (chunk.length > 2) {
+        bytes.push((triple >> 8) & 255);
+      }
+      if (chunk.length > 3) {
+        bytes.push(triple & 255);
+      }
+      // Canonical form only: unused low bits in a short final chunk must be zero.
+      if (chunk.length === 2 && (values[1] & 15) !== 0) {
+        return null;
+      }
+      if (chunk.length === 3 && (values[2] & 3) !== 0) {
+        return null;
+      }
+    }
+    return bytes;
+  }
+
+  function encodePodInvite(inputWorkspace) {
+    const workspace = normalizeWorkspace(inputWorkspace);
+    if (workspace.pod.students.length < 2) {
+      throw new RangeError("a study-pod invite needs at least two students");
+    }
+    const payload = {
+      v: POD_INVITE_VERSION,
+      d: workspace.meta.startDate,
+      c: workspace.courses.map(function courseSummary(course) {
+        return [course.name, course.examDay, course.examHour];
+      }),
+      s: workspace.pod.students.map(function studentRow(student) {
+        return [
+          student.id,
+          student.name,
+          student.freeWindows.map(function windowRow(window) { return [window.day, window.start, window.end]; }),
+          Object.keys(student.confidence).sort().map(function confidenceRow(topic) { return [topic, student.confidence[topic]]; })
+        ];
+      })
+    };
+    const token = base64UrlEncodeBytes(utf8Encode(JSON.stringify(payload)));
+    if (token.length > MAX_POD_INVITE_LENGTH) {
+      throw new RangeError("this study pod is too large to fit in one invite link");
+    }
+    return token;
+  }
+
+  function podInviteHash(inputWorkspace) {
+    return "#pod=" + encodePodInvite(inputWorkspace);
+  }
+
+  function rejectInvite(errors) {
+    return { valid: false, errors: errors.slice().sort(), pod: null, summary: null };
+  }
+
+  function decodePodInvite(token) {
+    if (typeof token !== "string" || token.length === 0) {
+      return rejectInvite(["invite link is empty"]);
+    }
+    if (token.length > MAX_POD_INVITE_LENGTH) {
+      return rejectInvite(["invite link is too long"]);
+    }
+    const bytes = base64UrlDecodeBytes(token);
+    if (!bytes) {
+      return rejectInvite(["invite link is not valid base64url text"]);
+    }
+    const text = utf8Decode(bytes);
+    if (text == null) {
+      return rejectInvite(["invite link is not valid UTF-8 text"]);
+    }
+    let payload;
+    try {
+      payload = JSON.parse(text);
+    } catch (error) {
+      return rejectInvite(["invite link does not hold valid JSON"]);
+    }
+    const errors = [];
+    scanHostileKeys(payload, "invite", errors);
+    if (errors.length) {
+      return rejectInvite(errors);
+    }
+    if (!isPlainObject(payload)) {
+      return rejectInvite(["invite must be an object"]);
+    }
+    Object.keys(payload).forEach(function checkKey(key) {
+      if (!["v", "d", "c", "s"].includes(key)) {
+        errors.push("invite." + key + " is not a known invite field");
+      }
+    });
+    if (payload.v !== POD_INVITE_VERSION) {
+      errors.push("invite.v must be " + POD_INVITE_VERSION);
+    }
+    if (typeof payload.d !== "string" || !validDateString(payload.d)) {
+      errors.push("invite.d must be a valid YYYY-MM-DD start date");
+    }
+    const courses = [];
+    if (!Array.isArray(payload.c) || payload.c.length > 12) {
+      errors.push("invite.c must be an array of at most 12 exams");
+    } else {
+      payload.c.forEach(function checkCourse(row, index) {
+        const path = "invite.c[" + index + "]";
+        if (!Array.isArray(row) || row.length !== 3) {
+          errors.push(path + " must be [name, examDay, examHour]");
+          return;
+        }
+        const name = row[0];
+        if (typeof name !== "string" || !name.trim() || name.length > 80 || hasControlCharacters(name)) {
+          errors.push(path + " name must be printable text of at most 80 characters");
+          return;
+        }
+        if (!Number.isInteger(row[1]) || row[1] < 1 || row[1] > 21) {
+          errors.push(path + " examDay must be an integer in the range 1..21");
+          return;
+        }
+        if (!finiteNumber(row[2]) || row[2] < 0 || row[2] > 23.75) {
+          errors.push(path + " examHour must be in the range 0..23.75");
+          return;
+        }
+        courses.push({ name: name.trim(), examDay: row[1], examHour: row[2] });
+      });
+    }
+    const students = [];
+    if (!Array.isArray(payload.s) || payload.s.length < 2 || payload.s.length > 6) {
+      errors.push("invite.s must list 2..6 students");
+    } else {
+      payload.s.forEach(function checkStudent(row, index) {
+        const path = "invite.s[" + index + "]";
+        if (!Array.isArray(row) || row.length !== 4 || !Array.isArray(row[2]) || !Array.isArray(row[3])) {
+          errors.push(path + " must be [id, name, windows, confidence]");
+          return;
+        }
+        const freeWindows = [];
+        row[2].forEach(function windowRow(item, windowIndex) {
+          if (!Array.isArray(item) || item.length !== 3) {
+            errors.push(path + " window " + windowIndex + " must be [day, start, end]");
+            return;
+          }
+          freeWindows.push({ day: item[0], start: item[1], end: item[2] });
+        });
+        const confidence = {};
+        row[3].forEach(function confidenceRow(item, confidenceIndex) {
+          if (!Array.isArray(item) || item.length !== 2 || typeof item[0] !== "string") {
+            errors.push(path + " confidence " + confidenceIndex + " must be [topic, level]");
+            return;
+          }
+          if (Object.prototype.hasOwnProperty.call(confidence, item[0])) {
+            errors.push(path + " repeats confidence topic " + item[0].slice(0, 40));
+            return;
+          }
+          confidence[item[0]] = item[1];
+        });
+        students.push({ id: row[0], name: row[1], freeWindows, confidence });
+      });
+    }
+    if (errors.length) {
+      return rejectInvite(errors);
+    }
+    const podErrors = [];
+    const pod = validatePodSection({ students }, podErrors);
+    if (podErrors.length) {
+      return rejectInvite(podErrors.map(function prefix(error) { return "invite " + error; }));
+    }
+    return {
+      valid: true,
+      errors: [],
+      pod: canonicalValue(pod),
+      summary: { startDate: payload.d, courses }
+    };
+  }
+
+  // Reads a location hash such as "#pod=..." and returns null when it is not a pod invite.
+  function podInviteFromHash(hash) {
+    const text = String(hash == null ? "" : hash);
+    const match = /^#?pod=(.*)$/.exec(text);
+    if (!match) {
+      return null;
+    }
+    return decodePodInvite(match[1]);
+  }
+
+  function emptyProgress() {
+    return { completed: [], replanFromDay: 0, skippedDays: [] };
+  }
+
+  function withProgress(inputWorkspace, mutate) {
+    const workspace = JSON.parse(JSON.stringify(normalizeWorkspace(inputWorkspace)));
+    const progress = workspace.progress || emptyProgress();
+    mutate(progress, workspace);
+    if (!progress.completed.length && !progress.skippedDays.length && progress.replanFromDay === 0) {
+      delete workspace.progress;
+    } else {
+      workspace.progress = progress;
+    }
+    return normalizeWorkspace(workspace);
+  }
+
+  function blockIdentity(block) {
+    if (!block || !Number.isInteger(block.day) || !Number.isInteger(block.startMin) || !Number.isInteger(block.minutes) ||
+      typeof block.courseId !== "string" || typeof block.topicId !== "string") {
+      throw new TypeError("block must include integer day, startMin, minutes and string courseId, topicId");
+    }
+    return { day: block.day, startMin: block.startMin, minutes: block.minutes, courseId: block.courseId, topicId: block.topicId };
+  }
+
+  // Marks one scheduled block as finished (or not). Marking only records progress; the plan
+  // itself changes only when the student asks for a re-plan.
+  function setBlockDone(inputWorkspace, block, done) {
+    const identity = blockIdentity(block);
+    const id = completedBlockId(identity);
+    return withProgress(inputWorkspace, function toggle(progress) {
+      progress.completed = progress.completed.filter(function keep(entry) { return completedBlockId(entry) !== id; });
+      if (done) {
+        progress.completed.push(identity);
+      }
+    });
+  }
+
+  // "I missed this day": every unfinished block on or before the day is treated as not done,
+  // finished blocks on those days become fixed history, finished blocks on later days stay
+  // pinned, and every later day is re-optimized from that state.
+  function replanAfterMissedDay(inputWorkspace, day) {
+    if (!Number.isInteger(day) || day < 0 || day > 21) {
+      throw new RangeError("day must be an integer in the range 0..21");
+    }
+    return withProgress(inputWorkspace, function replan(progress) {
+      progress.replanFromDay = Math.max(progress.replanFromDay, day + 1);
+      // Days that become past cannot stay days off; finished blocks are always kept.
+      progress.skippedDays = progress.skippedDays.filter(function ahead(item) { return item >= progress.replanFromDay; });
+    });
+  }
+
+  // A future day off: no new study lands there. Days that already hold finished blocks or
+  // that are already in the past cannot be skipped.
+  function toggleSkippedDay(inputWorkspace, day) {
+    if (!Number.isInteger(day) || day < 0 || day > 21) {
+      throw new RangeError("day must be an integer in the range 0..21");
+    }
+    return withProgress(inputWorkspace, function toggle(progress) {
+      if (progress.skippedDays.includes(day)) {
+        progress.skippedDays = progress.skippedDays.filter(function keep(item) { return item !== day; });
+        return;
+      }
+      if (day < progress.replanFromDay) {
+        throw new RangeError("day " + day + " is already in the past for this plan");
+      }
+      if (progress.completed.some(function onDay(entry) { return entry.day === day; })) {
+        throw new RangeError("day " + day + " already has finished blocks");
+      }
+      progress.skippedDays.push(day);
+    });
+  }
+
+  function undoReplan(inputWorkspace) {
+    return withProgress(inputWorkspace, function undo(progress) {
+      progress.replanFromDay = 0;
+    });
+  }
+
+  function clearProgress(inputWorkspace) {
+    return withProgress(inputWorkspace, function clear(progress) {
+      progress.completed = [];
+      progress.skippedDays = [];
+      progress.replanFromDay = 0;
+    });
+  }
+
+  // When every pinned (finished, open-day) block already appears in the plan computed without
+  // pins, that plan is valid under the pins and scores identically, so it is kept unchanged.
+  function keepPlanWhenPinsAgree(workspace, slots, strategy) {
+    const pinned = pinnedInfo(workspace);
+    if (!pinned.count) {
+      return null;
+    }
+    const unpinnedInput = JSON.parse(JSON.stringify(workspace));
+    unpinnedInput.progress.completed = unpinnedInput.progress.completed.filter(function historyOnly(entry) {
+      return entry.day < unpinnedInput.progress.replanFromDay;
+    });
+    const unpinned = scheduleWorkspace(normalizeWorkspace(unpinnedInput), strategy);
+    const keyBySlot = new Map();
+    unpinned.blocks.forEach(function indexBlock(block) {
+      if (!block.history) {
+        keyBySlot.set(block.day + "|" + block.startMin + "|" + block.minutes, block.key);
+      }
+    });
+    const containsAllPins = Array.from(pinned.bySlot.entries()).every(function hasPin(pair) {
+      return keyBySlot.get(pair[0]) === pair[1].key;
+    });
+    if (!containsAllPins) {
+      return null;
+    }
+    const assignments = slots.map(function assignmentFor(slot) {
+      return keyBySlot.get(slot.day + "|" + slot.startMin + "|" + slot.minutes) || null;
+    });
+    if (assignments.filter(Boolean).length !== keyBySlot.size || !assignmentIsValid(workspace, slots, assignments, workspace)) {
+      return null;
+    }
+    return {
+      assignments,
+      score: simulateAssignments(workspace, slots, assignments, workspace).overallReadiness,
+      method: unpinned.optimizerMethod
     };
   }
 
@@ -2850,6 +3769,17 @@
     return hours + minutes / 60;
   }
 
+  // Pod free-window days run Monday (0) to Sunday (6).
+  const POD_DAY_NAMES = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+
+  function podDayFromName(text) {
+    const lower = String(text).toLowerCase();
+    const index = POD_DAY_NAMES.findIndex(function matches(name) {
+      return lower.length >= 3 && name.startsWith(lower);
+    });
+    return index < 0 ? null : index;
+  }
+
   // Parses the study-pod free-window text ("1 16:15-18:00; 3 09:00-11:30"). Every malformed
   // segment is reported instead of silently dropped, so a half-typed edit can never be saved.
   function parsePodWindowsText(text) {
@@ -2865,12 +3795,16 @@
         errors.push("Free window " + (index + 1) + " is empty");
         return;
       }
-      const match = /^(\d)\s+(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})$/.exec(trimmed);
+      const match = /^(\d|[A-Za-z]{3,9})\s+(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})$/.exec(trimmed);
       if (!match) {
-        errors.push("Free window \"" + trimmed.slice(0, 40) + "\" must look like 1 16:15-18:00");
+        errors.push("Free window \"" + trimmed.slice(0, 40) + "\" must look like Tue 16:15-18:00");
         return;
       }
-      const day = Number(match[1]);
+      const day = /^\d$/.test(match[1]) ? Number(match[1]) : podDayFromName(match[1]);
+      if (day == null) {
+        errors.push("Free window \"" + trimmed.slice(0, 40) + "\" needs a day such as Mon or a number from 0 to 6");
+        return;
+      }
       const start = parseClockText(match[2]);
       const end = parseClockText(match[3]);
       if (day > 6) {
@@ -2927,6 +3861,16 @@
   }
 
   return {
+    encodePodInvite,
+    decodePodInvite,
+    podInviteHash,
+    podInviteFromHash,
+    setBlockDone,
+    finishedBlockConflicts,
+    replanAfterMissedDay,
+    toggleSkippedDay,
+    undoReplan,
+    clearProgress,
     parsePodWindowsText,
     resolveStoredState,
     VERSION,
@@ -2984,7 +3928,11 @@
       candidateStepMinutes,
       jainFairness,
       subtractMinuteWindows,
-      escapeHtmlText
+      escapeHtmlText,
+      utf8Encode,
+      utf8Decode,
+      base64UrlEncodeBytes,
+      base64UrlDecodeBytes
     }
   };
 });

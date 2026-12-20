@@ -37,6 +37,7 @@
     return {
       id,
       name,
+      shortName: shortNames[id],
       examDay,
       examHour: examHour == null ? 9 : examHour,
       weight,
@@ -44,6 +45,35 @@
       topics
     };
   }
+
+  // Short labels for exam markers on the timeline, so a narrow day column never shows a
+  // clipped name such as "Exam: Calcu.".
+  const shortNames = {
+    ap_calc: "AP Calc",
+    ap_bio: "AP Bio",
+    ap_us_history: "APUSH",
+    ap_lang: "AP Lang",
+    ap_chem: "AP Chem",
+    calc3: "Calc III",
+    ochem: "O-Chem",
+    data_structures: "Data Str",
+    physics: "Physics",
+    stats: "Stats",
+    spanish: "Spanish",
+    econ: "Micro",
+    health: "Ex Sci",
+    accounting: "Acctg",
+    psych: "Psych",
+    algebra: "Lin Alg",
+    writing: "Writing",
+    calc: "Calc",
+    bio: "Bio",
+    history: "Hist",
+    cs: "CS",
+    physics2: "Phys II",
+    literature: "World Lit",
+    government: "Gov"
+  };
 
   function clone(value) {
     return JSON.parse(JSON.stringify(value));
@@ -84,7 +114,7 @@
           topic("parametric", "Parametric and polar", 6, 2.2, 1, 0),
           topic("applications", "Applications of derivatives", 5, 2.7, 0.9, -2)
         ]),
-        course("ap_bio", "AP Biology", 5, 1.1, 0.82, [
+        course("ap_bio", "AP Biology", 4, 1.1, 0.82, [
           topic("cellular", "Cellular energetics", 7, 1.6, 1.1, -1),
           topic("genetics", "Heredity and gene expression", 8, 1.3, 1.2, 0),
           topic("ecology", "Ecology interactions", 5, 2.5, 0.9, -2),
@@ -149,7 +179,7 @@
           topic("vector", "Vector calculus", 8, 1.4, 1.1, -1),
           topic("optimization", "Constrained optimization", 6, 2.2, 0.9, -2)
         ]),
-        course("ochem", "Organic Chemistry", 6, 1.3, 0.84, [
+        course("ochem", "Organic Chemistry", 7, 1.3, 0.84, [
           topic("mechanisms", "Reaction mechanisms", 9, 1.1, 1.25, 0),
           topic("spectroscopy", "Spectroscopy", 8, 1.4, 1.1, -1),
           topic("stereochem", "Stereochemistry", 7, 1.8, 1, -1),
@@ -179,7 +209,8 @@
     const busy = [];
     for (let day = 0; day <= 8; day += 1) {
       const weekday = day % 7;
-      availability.push({ day, maxMinutes: 180, windows: [win(6.5, 7.75), win(19, 22.25)] });
+      // Lights out by 21:30 before early practice.
+      availability.push({ day, maxMinutes: 180, windows: [win(6.5, 7.75), win(19, 21.5)] });
       if (weekday <= 4) {
         busy.push(blocked(day, 8, 15, "Classes"));
         busy.push(blocked(day, 15.5, 18.75, "Team practice"));
@@ -204,12 +235,12 @@
         examHour: 9
       },
       courses: [
-        course("stats", "Statistics", 3, 1.1, 0.82, [
+        course("stats", "Statistics", 4, 1.1, 0.82, [
           topic("inference", "Inference intervals", 7, 1.5, 1.1, 0),
           topic("regression", "Regression diagnostics", 8, 1.2, 1.2, 0),
           topic("probability", "Probability models", 6, 2.1, 0.9, -1)
         ]),
-        course("spanish", "Spanish Literature", 5, 0.8, 0.78, [
+        course("spanish", "Spanish Literature", 8, 0.8, 0.78, [
           topic("poetry", "Poetry analysis", 5, 2, 1, -1),
           topic("novel", "Novel themes", 6, 1.8, 1, 0),
           topic("grammar", "Advanced grammar", 6, 1.6, 1, 0)
@@ -269,7 +300,7 @@
           topic("statements", "Financial statements", 6, 1.8, 1, -1),
           topic("cash", "Cash flow analysis", 7, 1.3, 1.1, 0)
         ]),
-        course("psych", "Cognitive Psychology", 5, 0.9, 0.8, [
+        course("psych", "Cognitive Psychology", 4, 0.9, 0.8, [
           topic("memory", "Memory systems", 6, 1.8, 1.1, -1),
           topic("attention", "Attention and perception", 5, 2.1, 1, -1),
           topic("language", "Language processing", 6, 1.7, 1, 0)
@@ -296,11 +327,12 @@
     const busy = [];
     for (let day = 0; day <= 9; day += 1) {
       const weekday = day % 7;
+      // The pod agreed to stop studying by 21:15 every night so nobody trades sleep for review.
       if (weekday <= 4) {
-        availability.push({ day, maxMinutes: 270, windows: [win(16, 22.5)] });
+        availability.push({ day, maxMinutes: 270, windows: [win(16, 21.25)] });
         busy.push(blocked(day, 8, 15.75, "Campus classes"));
       } else {
-        availability.push({ day, maxMinutes: 390, windows: [win(9, 12.5), win(14, 22)] });
+        availability.push({ day, maxMinutes: 390, windows: [win(9, 12.5), win(14, 21.25)] });
       }
     }
     return {
@@ -325,7 +357,7 @@
           topic("calc_integrals", "Integration", 8, 1.4, 1.2, 0),
           topic("calc_series", "Series", 8, 1.3, 1.1, 0)
         ]),
-        course("bio", "Biology", 6, 1.05, 0.82, [
+        course("bio", "Biology", 7, 1.05, 0.82, [
           topic("bio_cells", "Cell structure", 5, 2.2, 0.9, -1),
           topic("bio_genetics", "Genetics", 8, 1.4, 1.2, 0),
           topic("bio_systems", "Body systems", 6, 1.8, 1, 0)
@@ -408,7 +440,7 @@
           topic("magnetism", "Magnetic fields", 8, 1.2, 1.1, 0),
           topic("induction", "Induction", 7, 1.4, 1, -1)
         ]),
-        course("literature", "World Literature", 6, 0.8, 0.78, [
+        course("literature", "World Literature", 7, 0.8, 0.78, [
           topic("tragedy", "Tragedy and epic", 6, 1.7, 1, 0),
           topic("modernism", "Modernism", 7, 1.5, 1.1, 0),
           topic("poetry", "Poetry close reading", 6, 1.8, 1, -1)

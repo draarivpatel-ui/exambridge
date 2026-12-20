@@ -165,9 +165,10 @@ const STORAGE_KEY = "exambridge.workspace.v1";
 
 // Runs the real src/app.js against a small fake DOM so boot and edit behavior is tested in the
 // shipped code path. Timers are queued and flushed by hand, and every storage write is recorded.
-function bootApp(initialStorage) {
+function bootApp(initialStorage, options) {
   const store = new Map(initialStorage == null ? [] : [[STORAGE_KEY, initialStorage]]);
   const writes = [];
+  const replaced = [];
   const timers = new Map();
   let nextTimer = 1;
   const gradient = { addColorStop: function addColorStop() {} };
@@ -220,7 +221,8 @@ function bootApp(initialStorage) {
     ExamBridgeEngine: engine,
     ExamBridgePresets: presets,
     devicePixelRatio: 1,
-    location: { protocol: "file:" },
+    location: Object.assign({ protocol: "file:", hash: "", href: "file:///exambridge/index.html", pathname: "/exambridge/index.html", search: "" }, options && options.location),
+    history: { replaceState(stateValue, title, url) { replaced.push(url); } },
     addEventListener() {},
     confirm() { return true; },
     setTimeout(callback) { timers.set(nextTimer, callback); nextTimer += 1; return nextTimer - 1; },
@@ -235,13 +237,19 @@ function bootApp(initialStorage) {
     window: windowObject,
     document: documentObject,
     localStorage: localStorageObject,
-    navigator: {},
+    navigator: (options && options.navigator) || {},
     getComputedStyle() { return { fontFamily: "sans-serif", getPropertyValue() { return "#123456"; } }; },
     console
   }, { filename: "app.js" });
   return {
     writes,
+    replaced,
     element: documentObject.getElementById,
+    click(elementId, dataset) {
+      const button = { dataset: dataset || {}, disabled: false };
+      const target = { closest() { return button; } };
+      documentObject.getElementById(elementId).listeners.click({ target });
+    },
     saved() { return localStorageObject.getItem(STORAGE_KEY); },
     flushTimers() {
       const pending = Array.from(timers.values());
@@ -257,6 +265,19 @@ function bootApp(initialStorage) {
       };
       documentObject.getElementById("pod-editor").listeners.input({ target: input });
       return input;
+    },
+    editCourse(courseIndex, dataset, value, topicIndex) {
+      const input = makeElement("course-field");
+      input.type = "number";
+      Object.assign(input.dataset, dataset);
+      input.value = value;
+      input.closest = function closest(selector) {
+        if (selector === "[data-course-index]") {
+          return { dataset: { courseIndex: String(courseIndex) } };
+        }
+        return selector === "[data-topic-index]" ? { dataset: { topicIndex: String(topicIndex) } } : null;
+      };
+      documentObject.getElementById("course-editor").listeners.input({ target: input });
     }
   };
 }
@@ -1035,7 +1056,10 @@ test("judge-facing metrics are honest about baselines, sleep, and balance", func
   equal(metrics.peakDailyMinutes, Math.max.apply(null, metrics.dailyLoads), "peak daily minutes is the heaviest planned day");
   greaterEqual(metrics.sleepCutoffMin, metrics.latestBlockEndMin, "latest study block ends before the protected sleep window");
   equal(metrics.latestBlockEnd, engine.hourLabel(metrics.latestBlockEndMin), "latest block end is reported as a clock time");
-  equal(comparison.spaced.metrics.totalMinutes, comparison.equal.metrics.totalMinutes, "study-pod preset compares spaced and equal split at the same study minutes");
+  greaterEqual(comparison.equal.metrics.totalMinutes, comparison.spaced.metrics.totalMinutes, "study-pod spaced plan never uses more study minutes than an equal split");
+  greaterEqual(1260, metrics.latestBlockEndMin, "default study-pod spaced plan finishes by 21:00");
+  equal(metrics.sleepCompliancePercent, 100, "default study-pod spaced plan is fully sleep compliant");
+  greaterEqual(comparison.equal.metrics.latestBlockEndMin, metrics.latestBlockEndMin, "default study-pod spaced plan never ends later than an equal split");
   greater(comparison.spaced.metrics.worstTopicRecallPercent, comparison.equal.metrics.worstTopicRecallPercent, "spaced plan lifts the weakest topic versus an equal split");
 });
 
@@ -1055,6 +1079,589 @@ test("engine and presets expose browser globals through the UMD wrapper", functi
   equal(typeof windowObject.ExamBridgePresets, "object", "presets attach to window.ExamBridgePresets");
   equal(windowObject.ExamBridgePresets.listPresets().length, 6, "browser-global presets expose all six presets");
   equal(typeof engine.scheduleWorkspace, "function", "CommonJS export remains available in Node");
+});
+
+test("all six presets: the spaced plan lifts the weakest topic past both equal split and cram", function () {
+  presets.listPresets().forEach(function checkPreset(entry) {
+    const comparison = engine.compareStrategies(presets.getPreset(entry.id));
+    const spaced = comparison.spaced.metrics.worstTopicRecallPercent;
+    greater(spaced, comparison.equal.metrics.worstTopicRecallPercent, entry.id + " spaced weakest topic beats equal split");
+    greater(spaced, comparison.cram.metrics.worstTopicRecallPercent, entry.id + " spaced weakest topic beats cram");
+    greater(comparison.spaced.metrics.examRecallPercent, comparison.equal.metrics.examRecallPercent, entry.id + " spaced exam recall beats equal split");
+    greater(comparison.spaced.metrics.examRecallPercent, comparison.cram.metrics.examRecallPercent, entry.id + " spaced exam recall beats cram");
+    equal(comparison.spaced.metrics.sleepCompliancePercent, 100, entry.id + " spaced plan keeps the sleep guard");
+    greaterEqual(comparison.equal.metrics.latestBlockEndMin, comparison.spaced.metrics.latestBlockEndMin, entry.id + " spaced plan ends no later than an equal split");
+    greaterEqual(comparison.cram.metrics.latestBlockEndMin, comparison.spaced.metrics.latestBlockEndMin, entry.id + " spaced plan ends no later than cram");
+  });
+  const athlete = engine.compareStrategies(presets.getPreset("student_athlete"));
+  greater(athlete.spaced.metrics.worstTopicRecallPercent - athlete.cram.metrics.worstTopicRecallPercent, 1, "student athlete spaced plan clears cram on the weakest topic by more than a point");
+  presets.listPresets().forEach(function checkShortNames(entry) {
+    presets.getPreset(entry.id).courses.forEach(function checkCourse(course) {
+      ok(typeof course.shortName === "string" && course.shortName.length <= 12, entry.id + " " + course.id + " has a short exam-marker label");
+    });
+  });
+  const normalized = engine.normalizeWorkspace(presets.getPreset("study_pod_four"));
+  deepEqual(normalized.courses.map(function pick(course) { return course.shortName; }), ["Calc", "Bio", "Hist", "CS"], "short names survive normalization");
+  deepEqual(engine.normalizeWorkspace(JSON.parse(engine.exportWorkspaceJSON(normalized))), normalized, "short names survive a JSON round trip");
+  const longShort = clone(presets.getPreset("study_pod_four"));
+  longShort.courses[0].shortName = "A very long label";
+  equal(engine.validateWorkspace(longShort).valid, false, "an over-long short name is rejected");
+});
+
+test("finished blocks and missed-day re-plans keep history fixed and re-optimize only the days ahead", function () {
+  const workspace = engine.normalizeWorkspace(presets.getPreset("study_pod_four"));
+  const base = engine.scheduleWorkspace(workspace);
+  const emptyProgress = clone(workspace);
+  emptyProgress.progress = { completed: [], skippedDays: [], replanFromDay: 0 };
+  const emptyResult = engine.scheduleWorkspace(emptyProgress);
+  deepEqual(emptyResult.assignments, base.assignments, "empty progress schedules exactly like no progress");
+  equal(JSON.stringify(emptyResult.metrics), JSON.stringify(base.metrics), "empty progress reports identical metrics");
+  equal(base.progress.doneBlocks, 0, "a fresh plan has no finished blocks");
+  equal(base.blocks.every(function notDone(block) { return block.done === false && block.history === false; }), true, "fresh blocks are neither done nor history");
+
+  const dayOne = base.blocks.filter(function onDay(block) { return block.day === 1; });
+  greater(dayOne.length, 2, "the pod plan studies on day 1");
+  let marked = engine.setBlockDone(workspace, dayOne[0], true);
+  marked = engine.setBlockDone(marked, dayOne[1], true);
+  const markedResult = engine.scheduleWorkspace(marked);
+  function blockPlan(result) {
+    return result.blocks.map(function identity(block) { return [block.day, block.startMin, block.minutes, block.key]; });
+  }
+  deepEqual(blockPlan(markedResult), blockPlan(base), "marking blocks done only records progress and never moves the plan");
+  equal(markedResult.metrics.examRecallPercent, base.metrics.examRecallPercent, "marking blocks done keeps the same recall");
+  equal(markedResult.progress.doneBlocks, 2, "two blocks count as done");
+  equal(markedResult.progress.unmatchedCompleted, 0, "every done mark matches a planned block");
+  equal(markedResult.blocks.filter(function isDone(block) { return block.done; }).length, 2, "the done flag is on exactly the marked blocks");
+  const unmarked = engine.setBlockDone(marked, dayOne[1], false);
+  equal(unmarked.progress.completed.length, 1, "unmarking removes exactly one finished block");
+  equal(engine.setBlockDone(unmarked, dayOne[0], false).progress, undefined, "unmarking the last block removes the progress field");
+
+  const replanned = engine.replanAfterMissedDay(marked, 1);
+  equal(replanned.progress.replanFromDay, 2, "missing day 1 re-plans from day 2");
+  const result = engine.scheduleWorkspace(replanned);
+  const history = result.blocks.filter(function isHistory(block) { return block.history; });
+  deepEqual(history.map(function identity(block) { return [block.day, block.startMin, block.minutes, block.key]; }),
+    dayOne.slice(0, 2).map(function identity(block) { return [block.day, block.startMin, block.minutes, block.key]; }),
+    "finished blocks stay exactly where they were after the re-plan");
+  equal(history.every(function done(block) { return block.done; }), true, "history blocks are marked done");
+  equal(result.blocks.filter(function open(block) { return !block.history; }).every(function ahead(block) { return block.day >= 2; }), true, "no new study lands on a past or missed day");
+  equal(engine.assignmentIsValid(replanned, result.slots, result.assignments), true, "the re-planned schedule satisfies every hard constraint");
+  equal(result.blocks.length, result.assignments.filter(Boolean).length + history.length, "every block is either history or exactly one new assignment");
+  equal(result.slots.every(function ahead(slot) { return slot.day >= 2; }), true, "candidate slots start at the re-plan day");
+  less(result.metrics.examRecallPercent, base.metrics.examRecallPercent, "missing study honestly lowers predicted recall");
+  greater(result.metrics.examRecallPercent, engine.scheduleWorkspace(engine.replanAfterMissedDay(workspace, 1)).metrics.examRecallPercent, "finished blocks raise recall compared with finishing nothing");
+  const forecast = engine.buildRecallForecast(replanned, result);
+  almost(forecast.examReadinessPercent, result.metrics.examRecallPercent, 1e-3, "the recall chart matches the re-planned headline");
+  equal(engine.scheduleWorkspace(replanned).blocks.length, result.blocks.length, "re-planning is deterministic");
+  ["spaced_optimal", "equal_time", "cram_last_minute"].forEach(function checkStrategy(strategy) {
+    const strategyResult = engine.scheduleWorkspace(replanned, strategy);
+    equal(strategyResult.blocks.filter(function isHistory(block) { return block.history; }).length, 2, strategy + " keeps the finished history");
+    equal(engine.assignmentIsValid(replanned, strategyResult.slots, strategyResult.assignments), true, strategy + " re-plan stays valid");
+  });
+  const ics = engine.exportScheduleICS(result);
+  equal((ics.match(/BEGIN:VEVENT/g) || []).length, result.blocks.length, "the calendar export includes history and re-planned blocks");
+  ok(engine.exportScheduleCSV(result).split("\r\n").length > result.blocks.length, "the CSV export includes every block");
+  deepEqual(engine.normalizeWorkspace(JSON.parse(engine.exportWorkspaceJSON(replanned))), replanned, "progress survives a canonical JSON round trip");
+  const later = engine.replanAfterMissedDay(replanned, 0);
+  equal(later.progress.replanFromDay, 2, "a re-plan never moves backward");
+  equal(engine.undoReplan(replanned).progress.replanFromDay, 0, "undo re-plan reopens every day");
+  equal(engine.clearProgress(replanned).progress, undefined, "clear progress removes the progress field");
+  deepEqual(engine.scheduleWorkspace(engine.clearProgress(replanned)).assignments, base.assignments, "clearing progress restores the original plan");
+
+  const skipped = engine.toggleSkippedDay(workspace, 4);
+  const skippedResult = engine.scheduleWorkspace(skipped);
+  equal(skippedResult.blocks.filter(function onDay(block) { return block.day === 4; }).length, 0, "a day off receives no study");
+  deepEqual(skippedResult.progress.skippedDays, [4], "the day off is reported");
+  equal(engine.assignmentIsValid(skipped, skippedResult.slots, skippedResult.assignments), true, "a plan with a day off stays valid");
+  equal(engine.toggleSkippedDay(skipped, 4).progress, undefined, "toggling the day back removes it");
+  throwsCounted(function skipPast() { engine.toggleSkippedDay(replanned, 1); }, /past/, "a past day cannot be skipped");
+  throwsCounted(function skipDone() { engine.toggleSkippedDay(marked, 1); }, /finished/, "a day with finished blocks cannot be skipped");
+  throwsCounted(function badDay() { engine.replanAfterMissedDay(workspace, 22); }, RangeError, "re-plan days are bounded");
+  throwsCounted(function badBlock() { engine.setBlockDone(workspace, { day: 1 }, true); }, TypeError, "a block identity needs every field");
+});
+
+test("finished blocks stay pinned through later edits, every strategy, and tighter limits", function () {
+  const workspace = engine.normalizeWorkspace(presets.getPreset("study_pod_four"));
+  const base = engine.scheduleWorkspace(workspace);
+  const dayZero = base.blocks.filter(function onDay(block) { return block.day === 0; });
+  const dayThree = base.blocks.filter(function onDay(block) { return block.day === 3; });
+  let marked = engine.setBlockDone(workspace, dayZero[0], true);
+  marked = engine.setBlockDone(marked, dayThree[1], true);
+  const pins = [dayZero[0], dayThree[1]];
+  function hasPins(result, label) {
+    pins.forEach(function checkPin(pin) {
+      ok(result.blocks.some(function same(block) {
+        return block.done && block.day === pin.day && block.startMin === pin.startMin && block.minutes === pin.minutes && block.key === pin.key;
+      }), label + " keeps the finished " + pin.key + " block on day " + pin.day);
+    });
+    equal(result.progress.unmatchedCompleted, 0, label + " leaves no finished block unmatched");
+  }
+  function spacingHolds(result, settings, label) {
+    const byKey = new Map();
+    result.blocks.forEach(function group(block) {
+      if (!byKey.has(block.key)) {
+        byKey.set(block.key, []);
+      }
+      byKey.get(block.key).push(block);
+    });
+    let holds = true;
+    byKey.forEach(function check(list) {
+      list.sort(function byTime(a, b) { return a.day * 1440 + a.endMin - (b.day * 1440 + b.endMin); });
+      for (let index = 1; index < list.length; index += 1) {
+        const gap = (list[index].day * 1440 + list[index].endMin) - (list[index - 1].day * 1440 + list[index - 1].endMin);
+        if (gap < settings.minSpacingMinutes && !(list[index].done && list[index - 1].done)) {
+          holds = false;
+        }
+      }
+    });
+    equal(holds, true, label + " keeps minimum spacing around finished blocks");
+  }
+  ["spaced_optimal", "equal_time", "cram_last_minute"].forEach(function eachStrategy(strategy) {
+    const result = engine.scheduleWorkspace(marked, strategy);
+    hasPins(result, strategy);
+    equal(engine.assignmentIsValid(marked, result.slots, result.assignments), true, strategy + " with finished blocks satisfies every constraint");
+    spacingHolds(result, marked.settings, strategy);
+  });
+  const shorter = clone(marked);
+  shorter.settings.blockMinutes = 30;
+  const shorterResult = engine.scheduleWorkspace(shorter);
+  hasPins(shorterResult, "switching to 30-minute blocks");
+  equal(engine.assignmentIsValid(shorter, shorterResult.slots, shorterResult.assignments), true, "the 30-minute re-optimization stays valid");
+  spacingHolds(shorterResult, shorter.settings, "the 30-minute re-optimization");
+  const tightCap = clone(marked);
+  tightCap.settings.maxDailyStudyMinutes = 30;
+  const tightResult = engine.scheduleWorkspace(tightCap);
+  hasPins(tightResult, "a daily cap below one finished block");
+  equal(tightResult.blocks.filter(function onDay(block) { return block.day === 0; }).length, 1, "nothing new is squeezed in beside a finished block that already fills the day");
+  const movedWindow = clone(marked);
+  movedWindow.availability.forEach(function shift(entry) {
+    if (entry.day === 0) {
+      entry.windows = [{ start: 19, end: 21.25 }];
+    }
+  });
+  hasPins(engine.scheduleWorkspace(movedWindow), "an availability change that no longer covers the finished block");
+  const wider = clone(marked);
+  wider.settings.minSpacingMinutes = 600;
+  const widerResult = engine.scheduleWorkspace(wider);
+  hasPins(widerResult, "a much longer spacing rule");
+  spacingHolds(widerResult, wider.settings, "the longer spacing rule");
+  const dayOff = clone(marked);
+  dayOff.progress.skippedDays = [3];
+  ok(engine.validateWorkspace(dayOff).errors.some(function names(error) { return /day off/.test(error); }), "a finished block on a day off is rejected");
+  const replanned = engine.scheduleWorkspace(engine.replanAfterMissedDay(marked, 0));
+  ok(replanned.blocks.some(function pinned(block) { return block.history && block.day === 0; }), "the day-0 block turns into history after a missed-day re-plan");
+  ok(replanned.blocks.some(function pinned(block) { return !block.history && block.done && block.day === 3; }), "the later finished block stays pinned after the re-plan");
+});
+
+test("progress validation rejects impossible history", function () {
+  const workspace = engine.normalizeWorkspace(presets.getPreset("study_pod_four"));
+  const good = { day: 1, startMin: 960, minutes: 45, courseId: "calc", topicId: "calc_series" };
+  function withProgress(progress) {
+    const copy = clone(workspace);
+    copy.progress = progress;
+    return engine.validateWorkspace(copy);
+  }
+  equal(withProgress({ completed: [good], replanFromDay: 2 }).valid, true, "a real finished block validates");
+  [
+    [{ completed: [Object.assign({}, good, { topicId: "missing" })] }, /existing courseId and topicId/],
+    [{ completed: [good, Object.assign({}, good, { startMin: 980, topicId: "calc_limits" })] }, /overlapping/],
+    [{ completed: [Object.assign({}, good, { day: 4, startMin: 600 })] }, /ends after the Calculus exam/],
+    [{ completed: [Object.assign({}, good, { minutes: 5 })] }, /minutes/],
+    [{ completed: [Object.assign({}, good, { startMin: 1430 })] }, /minutes/],
+    [{ replanFromDay: 23 }, /replanFromDay/],
+    [{ replanFromDay: 1.5 }, /replanFromDay/],
+    [{ skippedDays: [3, 3] }, /repeats/],
+    [{ skippedDays: [30] }, /skippedDays/],
+    [{ surprise: true }, /not a known progress field/],
+    ["nope", /progress must be an object/]
+  ].forEach(function checkBad(item, index) {
+    const result = withProgress(item[0]);
+    equal(result.valid, false, "bad progress " + index + " is rejected");
+    ok(result.errors.some(function matches(error) { return item[1].test(error); }), "bad progress " + index + " names the problem: " + result.errors.join("; "));
+  });
+  const hostile = clone(workspace);
+  hostile.progress = JSON.parse("{\"completed\":[],\"__proto__\":{\"polluted\":true}}");
+  equal(engine.validateWorkspace(hostile).valid, false, "a prototype key inside progress is rejected");
+});
+
+test("study-pod invite links round-trip exactly and reject hostile or malformed hashes", function () {
+  const workspace = engine.normalizeWorkspace(presets.getPreset("study_pod_four"));
+  const token = engine.encodePodInvite(workspace);
+  ok(/^[A-Za-z0-9_-]+$/.test(token), "the invite token is base64url text");
+  less(token.length, 2000, "the four-person invite fits comfortably in one text message link");
+  const decoded = engine.decodePodInvite(token);
+  equal(decoded.valid, true, "the invite decodes");
+  deepEqual(decoded.pod, workspace.pod, "the decoded pod equals the normalized roster exactly");
+  deepEqual(decoded.summary.courses.map(function pick(course) { return [course.name, course.examDay, course.examHour]; }),
+    workspace.courses.map(function pick(course) { return [course.name, course.examDay, course.examHour]; }), "the shared exam summary matches");
+  equal(decoded.summary.startDate, workspace.meta.startDate, "the shared start date matches");
+  equal(engine.encodePodInvite(workspace), token, "encoding is deterministic");
+  const hash = engine.podInviteHash(workspace);
+  equal(hash, "#pod=" + token, "the hash form is #pod=token");
+  deepEqual(engine.podInviteFromHash(hash).pod, workspace.pod, "a location hash decodes to the same pod");
+  equal(engine.podInviteFromHash("#section-2"), null, "an unrelated hash is ignored");
+  equal(engine.podInviteFromHash(""), null, "an empty hash is ignored");
+
+  const matched = engine.matchStudyPod(decoded.pod, { sessionMinutes: 30 });
+  deepEqual(matched.matches, engine.matchStudyPod(workspace.pod, { sessionMinutes: 30 }).matches, "every device builds the same peer-teaching plan from the link");
+
+  const unicode = clone(workspace);
+  unicode.pod.students[0].name = "Zo\u00EB \uD83C\uDF93 \u674E";
+  deepEqual(engine.decodePodInvite(engine.encodePodInvite(unicode)).pod, engine.normalizeWorkspace(unicode).pod, "accented, emoji, and CJK names round-trip");
+
+  const internals = engine._internals;
+  for (let length = 0; length < 40; length += 1) {
+    const bytes = Array.from({ length }, function byteAt(unused, index) { return (index * 73 + length * 19) % 256; });
+    deepEqual(internals.base64UrlDecodeBytes(internals.base64UrlEncodeBytes(bytes)), bytes, "base64url round-trips " + length + " bytes");
+  }
+  equal(internals.utf8Decode([0xC0, 0x80]), null, "an overlong UTF-8 form is rejected");
+  equal(internals.utf8Decode([0xE2, 0x82]), null, "a truncated UTF-8 sequence is rejected");
+  equal(internals.utf8Decode([0xED, 0xA0, 0x80]), null, "an encoded surrogate is rejected");
+  equal(internals.utf8Decode([0xF4, 0x90, 0x80, 0x80]), null, "a code point above U+10FFFF is rejected");
+
+  function encodeText(text) {
+    return internals.base64UrlEncodeBytes(internals.utf8Encode(text));
+  }
+  const students = JSON.stringify([
+    ["a", "Ana", [[1, 16, 18]], [["Calculus", 5]]],
+    ["b", "Ben", [[1, 16, 18]], [["Calculus", 1]]]
+  ]);
+  ok(engine.decodePodInvite(encodeText("{\"v\":1,\"d\":\"2026-05-18\",\"c\":[],\"s\":" + students + "}")).valid, "a minimal hand-built invite is accepted");
+  [
+    ["", /empty/],
+    ["abc=", /base64url/],
+    ["A", /base64url/],
+    ["AB", /base64url/],
+    ["has space", /base64url/],
+    ["x".repeat(7000), /too long/],
+    [internals.base64UrlEncodeBytes([0xFF, 0xFE]), /UTF-8/],
+    [encodeText("not json"), /valid JSON/],
+    [encodeText("[1,2]"), /must be an object/],
+    [encodeText("{\"v\":2,\"d\":\"2026-05-18\",\"c\":[],\"s\":" + students + "}"), /invite\.v/],
+    [encodeText("{\"v\":1,\"d\":\"2026-02-30\",\"c\":[],\"s\":" + students + "}"), /start date/],
+    [encodeText("{\"v\":1,\"d\":\"2026-05-18\",\"c\":[],\"s\":" + students + ",\"x\":1}"), /not a known invite field/],
+    [encodeText("{\"v\":1,\"__proto__\":{\"polluted\":true},\"d\":\"2026-05-18\",\"c\":[],\"s\":" + students + "}"), /hostile|prototype|__proto__/],
+    [encodeText("{\"v\":1,\"d\":\"2026-05-18\",\"c\":[],\"s\":[[\"a\",\"Ana\",[[1,16,18]],[[\"Calculus\",5]]]]}"), /2\.\.6 students/],
+    [encodeText("{\"v\":1,\"d\":\"2026-05-18\",\"c\":[],\"s\":[[\"a\",\"Ana\",[[1,18,16]],[[\"Calculus\",5]]],[\"b\",\"Ben\",[[1,16,18]],[[\"Calculus\",1]]]]}"), /start < end/],
+    [encodeText("{\"v\":1,\"d\":\"2026-05-18\",\"c\":[],\"s\":[[\"a\",\"Ana\",[[9,16,18]],[[\"Calculus\",5]]],[\"b\",\"Ben\",[[1,16,18]],[[\"Calculus\",1]]]]}"), /0\.\.6/],
+    [encodeText("{\"v\":1,\"d\":\"2026-05-18\",\"c\":[],\"s\":[[\"a\",\"Ana\",[[1,16,18]],[[\"Calculus\",7]]],[\"b\",\"Ben\",[[1,16,18]],[[\"Calculus\",1]]]]}"), /1\.\.5/],
+    [encodeText("{\"v\":1,\"d\":\"2026-05-18\",\"c\":[],\"s\":[[\"a\",\"Ana\",[[1,16,18]],[[\"Calculus\",5],[\"Calculus\",4]]],[\"b\",\"Ben\",[[1,16,18]],[[\"Calculus\",1]]]]}"), /repeats/],
+    [encodeText("{\"v\":1,\"d\":\"2026-05-18\",\"c\":[],\"s\":[[\"a\",\"Ana\",[[1,16,18]],[[\"Calculus\",5]]],[\"a\",\"Ben\",[[1,16,18]],[[\"Calculus\",1]]]]}"), /unique/],
+    [encodeText("{\"v\":1,\"d\":\"2026-05-18\",\"c\":[[\"Calc\\u0007\",4,9]],\"s\":" + students + "}"), /printable/],
+    [encodeText("{\"v\":1,\"d\":\"2026-05-18\",\"c\":[[\"Calc\",40,9]],\"s\":" + students + "}"), /examDay/],
+    [encodeText("{\"v\":1,\"d\":\"2026-05-18\",\"c\":[],\"s\":[[\"a\",\"Ana\\u0000\",[[1,16,18]],[[\"Calculus\",5]]],[\"b\",\"Ben\",[[1,16,18]],[[\"Calculus\",1]]]]}"), /name/]
+  ].forEach(function checkBad(item, index) {
+    const result = engine.decodePodInvite(item[0]);
+    equal(result.valid, false, "malformed invite " + index + " is rejected");
+    equal(result.pod, null, "malformed invite " + index + " yields no pod");
+    ok(result.errors.some(function matches(error) { return item[1].test(error); }), "malformed invite " + index + " names the problem: " + result.errors.join("; "));
+  });
+  const lonely = clone(workspace);
+  lonely.pod.students = [];
+  throwsCounted(function encodeEmpty() { engine.encodePodInvite(lonely); }, RangeError, "an empty pod cannot be shared");
+});
+
+test("friendly free-window text accepts weekday names and stays strict", function () {
+  const parsed = engine.parsePodWindowsText("Tue 16:15-18:00; sunday 09:00-11:30; 3 10:00-11:00");
+  equal(parsed.valid, true, "weekday names and digits parse together");
+  deepEqual(parsed.windows, [{ day: 1, start: 16.25, end: 18 }, { day: 6, start: 9, end: 11.5 }, { day: 3, start: 10, end: 11 }], "Mon is day 0 and Sun is day 6");
+  equal(engine.parsePodWindowsText("Moo 16:15-18:00").valid, false, "an unknown day name is rejected");
+  equal(engine.parsePodWindowsText("Tu 16:15-18:00").valid, false, "a two-letter day is rejected");
+  equal(engine.parsePodWindowsText("Tue 16:15-18:").valid, false, "a half-typed time is still rejected");
+});
+
+test("app: mark done, missed-day re-plan, and pod invite join run through the shipped UI code", function () {
+  const app = bootApp(null);
+  const before = JSON.parse(app.saved()).workspace;
+  deepEqual(before.courses.map(function pick(course) { return course.topics.map(function stab(topic) { return topic.stability; }); }),
+    engine.normalizeWorkspace(presets.getPreset("study_pod_four")).courses.map(function pick(course) { return course.topics.map(function stab(topic) { return topic.stability; }); }),
+    "rendering the familiarity picker never rewrites exact stabilities");
+  ok(app.element("day-inspector").innerHTML.includes("Mon 05-18"), "the day inspector names the weekday and date");
+  ok(app.element("day-inspector").innerHTML.includes("Missed a day? Re-plan remaining"), "the missed-day button is offered");
+  ok(app.element("course-editor").innerHTML.includes("Familiarity (1-5)"), "topics use the friendly familiarity picker");
+  ok(!app.element("course-editor").innerHTML.includes("stability days"), "the raw stability-days field is gone");
+  ok(app.element("course-editor").innerHTML.includes("value='83'"), "course targets show as whole percents");
+  ok(app.element("pod-editor").innerHTML.includes("Add free window"), "each classmate has an Add free window helper");
+  ok(app.element("pod-editor").innerHTML.includes("Tue 16:15-18:30"), "free windows display with weekday names");
+
+  app.click("day-inspector", { blockIndex: "0" });
+  const afterDone = JSON.parse(app.saved()).workspace;
+  equal(afterDone.progress.completed.length, 1, "Mark done records one finished block");
+  ok(app.element("day-inspector").innerHTML.includes("1 of"), "the progress line counts the finished block");
+
+  app.click("day-inspector", { progressAction: "missed-day" });
+  const afterMiss = JSON.parse(app.saved()).workspace;
+  equal(afterMiss.progress.replanFromDay, 1, "missing day 0 re-plans from day 1");
+  equal(afterMiss.progress.completed.length, 1, "the finished block survives the re-plan");
+  ok(app.element("day-inspector").innerHTML.includes("Re-planned from Tue 05-19"), "the re-plan note names the next day");
+  ok(app.element("day-inspector").innerHTML.includes("Exam-day recall"), "the re-plan note reports how recall moved");
+
+  app.click("day-inspector", { progressAction: "clear" });
+  equal(JSON.parse(app.saved()).workspace.progress, undefined, "Clear progress removes every finished block and re-plan");
+
+  const shared = clone(engine.normalizeWorkspace(presets.getPreset("study_pod_four")));
+  shared.pod.students[0].name = "Rin";
+  const inviteHash = engine.podInviteHash(shared);
+  const invited = bootApp(null, { location: { hash: inviteHash } });
+  equal(invited.element("pod-invite-banner").hidden, false, "an invite link shows the join banner");
+  ok(invited.element("pod-invite-banner").innerHTML.includes("Rin"), "the banner names the shared roster");
+  const savedBeforeJoin = JSON.parse(invited.saved()).workspace;
+  equal(savedBeforeJoin.pod.students[0].name, "Maya", "opening a link changes nothing until the student joins");
+  invited.click("pod-invite-banner", { inviteAction: "join" });
+  equal(JSON.parse(invited.saved()).workspace.pod.students[0].name, "Rin", "joining replaces the pod roster");
+  deepEqual(JSON.parse(invited.saved()).workspace.courses, savedBeforeJoin.courses, "joining keeps the student's own courses");
+  equal(invited.element("pod-invite-banner").hidden, true, "the banner closes after joining");
+  equal(invited.replaced.length, 1, "the invite hash is cleared after joining");
+
+  const broken = bootApp(null, { location: { hash: "#pod=%%%" } });
+  equal(broken.element("pod-invite-banner").hidden, false, "a broken invite shows a visible warning");
+  ok(broken.element("pod-invite-banner").innerHTML.includes("could not be opened"), "the warning says the link could not be opened");
+  equal(JSON.parse(broken.saved()).workspace.pod.students.length, 4, "a broken invite leaves the pod untouched");
+});
+
+const ALL_STRATEGIES = ["spaced_optimal", "equal_time", "cram_last_minute"];
+
+// Independent overlap check in absolute minutes, written without the engine's window helpers.
+function examOverlaps(result) {
+  const overlaps = [];
+  result.workspace.courses.forEach(function eachExam(course) {
+    const examStart = course.examDay * 1440 + course.examHour * 60;
+    const examEnd = examStart + (course.examDurationMinutes || 90);
+    result.blocks.forEach(function eachBlock(block) {
+      const blockStart = block.day * 1440 + block.startMin;
+      if (blockStart < examEnd && examStart < blockStart + block.minutes) {
+        overlaps.push(course.name + " vs " + block.key + " day " + block.day + " " + block.start);
+      }
+    });
+  });
+  return overlaps;
+}
+
+test("no strategy ever studies during an exam, and every preset exam is on a weekday", function () {
+  presets.listPresets().forEach(function checkPreset(entry) {
+    const workspace = presets.getPreset(entry.id);
+    ALL_STRATEGIES.forEach(function checkStrategy(strategy) {
+      deepEqual(examOverlaps(engine.scheduleWorkspace(workspace, strategy)), [], entry.id + " " + strategy + " has no study block during any exam");
+    });
+    const start = new Date(workspace.meta.startDate + "T00:00:00Z").getUTCDay();
+    workspace.courses.forEach(function checkWeekday(course) {
+      const weekday = (start + course.examDay) % 7;
+      ok(weekday >= 1 && weekday <= 5, entry.id + " " + course.id + " exam is on a school weekday");
+    });
+  });
+});
+
+test("exam windows block other courses for the default and custom length, even past midnight", function () {
+  function twoExams(examHour, examDurationMinutes) {
+    const workspace = singleTopicWorkspace({
+      examDay: 3,
+      settings: { maxDailyStudyMinutes: 720, morningHour: 0, sleepGuardHours: 4, minSpacingMinutes: 30 },
+      availability: [1, 2].map(function day(value) { return { day: value, maxMinutes: 720, windows: [{ start: 0, end: 24 }] }; })
+    });
+    const second = clone(workspace.courses[0]);
+    Object.assign(second, { id: "chem", name: "Chemistry", examDay: 1, examHour });
+    if (examDurationMinutes != null) {
+      second.examDurationMinutes = examDurationMinutes;
+    }
+    workspace.courses.push(second);
+    return workspace;
+  }
+  function startsOn(workspace, day) {
+    return engine.generateCandidateSlots(workspace).filter(function onDay(slot) { return slot.day === day; });
+  }
+  [[9, null, 540, 630], [9, 180, 540, 720], [9.01, null, 540, 631]].forEach(function checkWindow(item) {
+    const workspace = twoExams(item[0], item[1]);
+    const slots = startsOn(workspace, 1);
+    equal(slots.some(function inside(slot) { return slotsOverlapMinutes(slot, item[2], item[3]); }), false, "no candidate touches the " + item[0] + " exam window");
+    ok(slots.some(function before(slot) { return slot.endMin === item[2]; }), "study may end exactly when the exam starts");
+    ok(slots.some(function after(slot) { return slot.startMin === item[3]; }), "study may resume exactly when the exam ends");
+    ALL_STRATEGIES.forEach(function checkStrategy(strategy) {
+      const result = engine.scheduleWorkspace(workspace, strategy);
+      greater(result.blocks.length, 0, strategy + " still plans study around the exam");
+      deepEqual(examOverlaps(result), [], strategy + " keeps the exam window clear");
+    });
+    equal(engine.assignmentIsValid(workspace, [{ day: 1, startMin: 570, endMin: 600, minutes: 30 }], ["bio::cells"]), false, "a hand-built slot inside another course's exam is invalid");
+  });
+  const late = twoExams(23.5, null);
+  equal(startsOn(late, 1).some(function inside(slot) { return slot.endMin > 1410; }), false, "a late exam blocks the rest of its own day");
+  equal(Math.min.apply(null, startsOn(late, 2).map(function pick(slot) { return slot.startMin; })), 60, "an exam past midnight also blocks the start of the next day");
+  const custom = engine.normalizeWorkspace(twoExams(9, 180));
+  equal(custom.courses[1].examDurationMinutes, 180, "a custom exam length survives normalization");
+  equal("examDurationMinutes" in custom.courses[0], false, "a default exam length adds no field to saved plans");
+  equal(engine.jsonRoundTrip(custom).equal, true, "a custom exam length round-trips");
+  [0, 14, 481, 90.5, "90"].forEach(function checkBad(value) {
+    ok(engine.validateWorkspace(twoExams(9, value)).errors.some(function names(error) { return /examDurationMinutes/.test(error); }), "exam length " + JSON.stringify(value) + " is rejected");
+  });
+});
+
+test("imported finished blocks must fit the schedule, while the student's own plan keeps them", function () {
+  const workspace = engine.normalizeWorkspace(presets.getPreset("study_pod_four"));
+  const good = { day: 1, startMin: 960, minutes: 45, courseId: "cs", topicId: "cs_data" };
+  function build(completed, mutate) {
+    const copy = clone(workspace);
+    copy.progress = { completed, replanFromDay: 0, skippedDays: [] };
+    if (mutate) {
+      mutate(copy);
+    }
+    return copy;
+  }
+  function importErrors(value) {
+    return engine.importWorkspaceJSON(JSON.stringify(value)).errors;
+  }
+  deepEqual(importErrors(build([good])), [], "a finished block that fits its day imports");
+  function block(changes) {
+    return [Object.assign({}, good, changes)];
+  }
+  function openDay(value, windows, commitments) {
+    return function openIt(copy) {
+      copy.availability.find(function onDay(entry) { return entry.day === value; }).windows = windows;
+      copy.blocked = copy.blocked.filter(function otherDay(entry) { return entry.day !== value; }).concat(commitments || []);
+    };
+  }
+  const allDay = [{ start: 0, end: 24 }];
+  [
+    ["outside the free window", build(block({ day: 5, startMin: 765 })), /outside that day's free time/],
+    ["inside a blocked commitment", build(block({ startMin: 600 }), openDay(1, allDay, [{ day: 1, start: 9, end: 12, label: "Lab" }])), /overlaps a blocked commitment/],
+    ["during another course's exam", build(block({ day: 4, startMin: 570 }), openDay(4, allDay)), /overlaps an exam/],
+    ["before the morning hour", build(block({ startMin: 360 }), openDay(1, allDay)), /protected sleep time/],
+    ["after the sleep cutoff", build(block({ startMin: 1320 }), openDay(1, allDay)), /protected sleep time/],
+    ["a length other than blockMinutes", build(block({ minutes: 30 })), /lasts 30 minutes but settings\.blockMinutes is 45/],
+    ["more minutes than the day's cap", build([good, Object.assign({}, good, { startMin: 1005 })], function lower(copy) { copy.settings.maxDailyStudyMinutes = 60; }), /90 finished minutes on day 1, above that day's cap of 60/],
+    ["more minutes than that day's own maxMinutes", build([good, Object.assign({}, good, { startMin: 1005 })], function lower(copy) { copy.availability[1].maxMinutes = 75; }), /above that day's cap of 75/],
+    ["a day with no availability entry", build([good], function drop(copy) { copy.availability = copy.availability.filter(function keep(entry) { return entry.day !== 1; }); }), /no availability entry/]
+  ].forEach(function checkCase(item) {
+    const imported = engine.importWorkspaceJSON(JSON.stringify(item[1]));
+    equal(imported.valid, false, "import rejects a finished block " + item[0]);
+    equal(imported.workspace, null, "a rejected import yields no workspace: " + item[0]);
+    equal(imported.errors.length, 1, "exactly one reason is reported " + item[0] + ": " + imported.errors.join("; "));
+    ok(item[2].test(imported.errors[0]), "the error names the problem " + item[0] + ": " + imported.errors[0]);
+    const saved = engine.resolveStoredState(JSON.stringify({ workspace: item[1] }));
+    equal(saved.status, "valid", "the student's own autosave still opens with a finished block " + item[0]);
+    equal(engine.scheduleWorkspace(item[1]).progress.unmatchedCompleted, 0, "the finished block stays in the student's own plan " + item[0]);
+  });
+});
+
+test("range messages say what the bounds really are", function () {
+  const bad = smallWorkspace();
+  Object.assign(bad.courses[0], { weight: 0, targetRecall: 0 });
+  Object.assign(bad.courses[0].topics[0], { weight: 0, targetRecall: 1.2 });
+  deepEqual(engine.validateWorkspace(bad).errors, [
+    "courses[0].targetRecall must be greater than 0 and at most 1",
+    "courses[0].topics[0].targetRecall must be greater than 0 and at most 1",
+    "courses[0].topics[0].weight must be greater than 0 and at most 20",
+    "courses[0].weight must be greater than 0 and at most 100"
+  ], "exclusive lower bounds are described exactly");
+});
+
+test("app: a cleared number box is an unsaved draft, never midnight or zero", function () {
+  const app = bootApp(null);
+  const before = app.saved();
+  [
+    ["exam hour", { courseField: "examHour" }, undefined, /examHour/],
+    ["days since last studied", { topicField: "daysSince" }, 0, /lastReviewDay/],
+    ["course target", { courseField: "targetRecall", percentField: "true" }, undefined, /targetRecall/]
+  ].forEach(function checkField(item) {
+    const boot = bootApp(before);
+    boot.editCourse(0, item[1], "", item[2]);
+    boot.flushTimers();
+    equal(boot.saved(), before, "clearing the " + item[0] + " saves nothing");
+    equal(boot.element("save-state").textContent, "Unsaved draft - fix errors to save", "clearing the " + item[0] + " is labeled as a draft");
+    ok(item[3].test(boot.element("validation-panel").innerHTML), "the panel names the cleared " + item[0]);
+  });
+  app.editCourse(0, { courseField: "examHour" }, "0");
+  app.flushTimers();
+  equal(JSON.parse(app.saved()).workspace.courses[0].examHour, 0, "a typed 0 is still a real midnight exam");
+  app.editCourse(0, { courseField: "examHour" }, "13.5");
+  app.flushTimers();
+  equal(JSON.parse(app.saved()).workspace.courses[0].examHour, 13.5, "typing a new hour saves again");
+});
+
+test("app: week start date, editor summaries, and the finished-block note", function () {
+  const app = bootApp(null);
+  equal(app.element("start-date").value, "2026-05-18", "the date picker shows the plan's start date");
+  app.element("start-date").value = "2026-06-01";
+  app.element("start-date").listeners.change();
+  app.flushTimers();
+  equal(JSON.parse(app.saved()).workspace.meta.startDate, "2026-06-01", "a new start date is saved");
+  ok(app.element("day-inspector").innerHTML.includes("Mon 06-01"), "day labels follow the new start date");
+  [["2026-06-03", "2026-06-01"], ["2026-06-07", "2026-06-01"], ["2026-06-08", "2026-06-08"], ["2027-01-01", "2026-12-28"]].forEach(function checkWeek(item) {
+    app.element("start-date").value = item[0];
+    app.element("start-date").listeners.change();
+    app.flushTimers();
+    equal(JSON.parse(app.saved()).workspace.meta.startDate, item[1], "picking " + item[0] + " starts the plan on that week's Monday");
+    equal(app.element("start-date").value, item[1], "the picker shows the Monday used for " + item[0]);
+  });
+  const saved = app.saved();
+  app.element("start-date").min = "2001-01-01";
+  app.element("start-date").value = "0002-06-01";
+  app.element("start-date").listeners.change();
+  app.flushTimers();
+  equal(app.saved(), saved, "a half-typed year is ignored");
+  app.element("start-date").value = "";
+  app.element("start-date").listeners.change();
+  app.flushTimers();
+  equal(app.saved(), saved, "a cleared start date saves nothing");
+  ok(app.element("validation-panel").innerHTML.includes("startDate"), "a cleared start date is reported");
+
+  equal(app.element("course-summary").textContent, "Edit courses & topics (4 courses)", "the course summary counts courses");
+  equal(app.element("pod-summary").textContent, "Edit study-pod roster (4 classmates)", "the roster summary counts classmates");
+
+  const drafting = bootApp(null);
+  drafting.editPodWindows(0, "1 16:15-18:");
+  drafting.flushTimers();
+  drafting.element("export-json-button").listeners.click();
+  equal(drafting.element("validation-panel").hidden, false, "exporting never hides an error that is still on screen");
+
+  const note = "Finished block is outside your current free time";
+  const planner = bootApp(null);
+  planner.click("day-inspector", { blockIndex: "0" });
+  ok(!planner.element("day-inspector").innerHTML.includes(note), "a finished block inside free time shows no note");
+  const tightened = JSON.parse(planner.saved());
+  tightened.workspace.availability[0].windows = [{ start: 19, end: 21 }];
+  const reopened = bootApp(JSON.stringify(tightened));
+  equal(reopened.element("storage-warning").hidden, true, "tightening free time never locks the student out of their own plan");
+  ok(reopened.element("day-inspector").innerHTML.includes(note), "the inspector flags a finished block that no longer fits");
+  reopened.element("export-json-button").listeners.click();
+  ok(reopened.element("validation-panel").innerHTML.includes("will not import again"), "exporting such a plan warns that strict import will refuse it");
+});
+
+test("app: invite copy text never says to send a link that only opens on this computer", async function () {
+  const refuse = { clipboard: { writeText() { return Promise.reject(new Error("denied")); } } };
+  const accept = { clipboard: { writeText() { return Promise.resolve(); } } };
+  const places = [
+    ["file", {}, true],
+    ["127.0.0.1", { protocol: "http:", hostname: "127.0.0.1", href: "local/index.html" }, true],
+    ["localhost", { protocol: "http:", hostname: "localhost", href: "local/index.html" }, true],
+    ["hosted", { protocol: "https:", hostname: "example.org", href: "hosted/index.html" }, false]
+  ];
+  for (const place of places) {
+    for (const navigator of [{}, refuse, accept]) {
+      const app = bootApp(null, { location: place[1], navigator });
+      app.element("copy-invite-button").listeners.click();
+      await new Promise(function settle(resolve) { setImmediate(resolve); });
+      const text = app.element("invite-status").textContent;
+      greater(text.length, 0, place[0] + " reports what happened");
+      equal(/only opens here/.test(text), place[2], place[0] + " is honest about where the link opens");
+      equal(/text it to your pod/.test(text) && place[2], false, place[0] + " never suggests texting a local link");
+    }
+  }
+});
+
+test("the real page has every element the app uses, the invite banner first, and closed editors", function () {
+  const html = readFileSync(path.join(projectRoot, "index.html"), "utf8");
+  const appCode = readFileSync(path.join(projectRoot, "src", "app.js"), "utf8");
+  const ids = Array.from(new Set(Array.from(appCode.matchAll(/getElementById\("([^"]+)"\)/g)).map(function pick(match) { return match[1]; })));
+  greater(ids.length, 50, "the app looks up its elements by id");
+  ids.forEach(function checkId(id) {
+    equal(html.split("id=\"" + id + "\"").length - 1, 1, "index.html has exactly one #" + id);
+  });
+  ok(/<main id="main-content">\s*<div id="pod-invite-banner"/.test(html), "the invite banner is the first thing in main");
+  ok(html.indexOf("pod-invite-banner") < html.indexOf("hero-strip"), "the invite banner sits above the hero strip");
+  ["course", "pod"].forEach(function checkEditor(name) {
+    const details = new RegExp("<details class=\"editor-details\" id=\"" + name + "-details\">[\\s\\S]*?</details>").exec(html);
+    ok(details && details[0].includes("id=\"" + name + "-editor\""), name + " editor is inside an accordion that starts closed");
+    ok(!details[0].includes("copy-invite-button"), name + " accordion does not hide the invite button");
+  });
 });
 
 after(function printAssertionCount() {

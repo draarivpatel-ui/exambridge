@@ -28,6 +28,7 @@
   </header>
 
   <main id="main-content">
+    <div id="pod-invite-banner" class="invite-banner" role="status" hidden></div>
     <section class="hero-strip paper-card" aria-labelledby="hero-title">
       <h2 id="hero-title" class="hero-value">Finals-week schedule that protects your sleep and lifts your weakest topic.</h2>
       <p class="hero-proof" id="hero-proof" aria-live="polite">Building your plan.</p>
@@ -42,6 +43,10 @@
         <label class="field-control">
           <span>Student preset</span>
           <select id="preset-select"></select>
+        </label>
+        <label class="field-control">
+          <span>Week start date</span>
+          <input type="date" id="start-date" min="2001-01-01" required>
         </label>
         <fieldset class="strategy-picker">
           <legend>Strategy</legend>
@@ -167,21 +172,32 @@
 
       <aside class="editor-column">
         <section class="paper-card editor-card" aria-labelledby="course-editor-title">
-          <div class="section-heading-row">
-            <h2 id="course-editor-title">Courses and topics</h2>
-            <button type="button" id="add-course-button">Add course</button>
-          </div>
-          <div id="course-editor"></div>
+          <h2 id="course-editor-title">Courses and topics</h2>
+          <details class="editor-details" id="course-details">
+            <summary id="course-summary">Edit courses &amp; topics</summary>
+            <div class="action-row compact-actions">
+              <button type="button" id="add-course-button">Add course</button>
+            </div>
+            <div id="course-editor"></div>
+          </details>
         </section>
 
         <section class="paper-card editor-card" aria-labelledby="pod-editor-title">
-          <div class="section-heading-row">
-            <h2 id="pod-editor-title">Study-pod roster</h2>
-            <button type="button" id="add-student-button">Add student</button>
+          <h2 id="pod-editor-title">Study-pod roster</h2>
+          <details class="editor-details" id="pod-details">
+            <summary id="pod-summary">Edit study-pod roster</summary>
+            <div class="action-row compact-actions">
+              <button type="button" id="add-student-button">Add student</button>
+            </div>
+            <p class="editor-help">Pick each topic from the suggestions so classmates share one spelling. Confidence runs 1 (lost) to 5 (could teach it). Use Add free window, or type windows such as Tue 16:15-18:30 separated by semicolons.</p>
+            <datalist id="pod-topic-options"></datalist>
+            <div id="pod-editor"></div>
+          </details>
+          <div class="action-row compact-actions invite-row">
+            <button type="button" class="primary-button" id="copy-invite-button">Copy study-pod invite link</button>
           </div>
-          <p class="editor-help">Pick each topic from the suggestions so classmates share one spelling. Confidence runs 1 (lost) to 5 (could teach it). Free windows use day 0-6 with times such as 1 16:15-18:30, separated by semicolons.</p>
-          <datalist id="pod-topic-options"></datalist>
-          <div id="pod-editor"></div>
+          <input type="text" id="invite-link-output" class="invite-link-output" readonly hidden aria-label="Study-pod invite link">
+          <p id="invite-status" class="invite-status" role="status"></p>
         </section>
 
         <section class="paper-card editor-card" aria-labelledby="json-title">

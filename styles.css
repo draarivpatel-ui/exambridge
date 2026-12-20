@@ -67,6 +67,10 @@ body {
     var(--paper);
 }
 
+[hidden] {
+  display: none !important;
+}
+
 button,
 input,
 select,
@@ -95,7 +99,8 @@ input:focus-visible,
 select:focus-visible,
 textarea:focus-visible,
 canvas:focus-visible,
-a:focus-visible {
+a:focus-visible,
+summary:focus-visible {
   outline: 3px solid rgba(200, 90, 50, 0.32);
   outline-offset: 2px;
 }
@@ -253,8 +258,8 @@ html[data-theme="dark"] button {
 
 .control-grid {
   display: grid;
-  /* Range controls get extra width so "DAILY STUDY CAP 300 MIN" never runs into "SLEEP GUARD". */
-  grid-template-columns: minmax(175px, 1.05fr) minmax(320px, 1.7fr) repeat(2, minmax(185px, 1fr)) repeat(2, minmax(135px, 0.85fr));
+  /* Seven controls with a double-width strategy picker fill exactly two rows of four. */
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 0.85rem 1rem;
   align-items: stretch;
 }
@@ -324,7 +329,9 @@ html[data-theme="dark"] button {
 select,
 textarea,
 input[type="text"],
-input[type="number"] {
+input[type="number"],
+input[type="date"],
+input[type="time"] {
   width: 100%;
   border: 1px solid var(--border-strong);
   border-radius: 11px;
@@ -357,6 +364,7 @@ input[type="range"] {
 }
 
 .strategy-picker {
+  grid-column: span 2;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -718,6 +726,29 @@ tr.active-strategy td {
   grid-column: 1 / -1;
 }
 
+.editor-details {
+  margin-top: 0.75rem;
+}
+
+.editor-details > summary {
+  border: 1px solid var(--border-strong);
+  border-radius: 11px;
+  background: var(--card-warm);
+  color: var(--primary);
+  padding: 0.65rem 0.8rem;
+  cursor: pointer;
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+
+.editor-details > summary:hover {
+  border-color: var(--accent);
+}
+
+.editor-details > .action-row {
+  margin-bottom: 0.85rem;
+}
+
 .small-button {
   padding: 0.42rem 0.6rem;
   font-size: 0.78rem;
@@ -746,10 +777,127 @@ tr.active-strategy td {
   display: none;
 }
 
-@media (max-width: 1320px) {
-  .control-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
+.inspector-list {
+  list-style: none;
+  padding-left: 0;
+  display: grid;
+  gap: 0.4rem;
+}
+
+.inspector-block {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.inspector-block.is-done .inspector-text {
+  color: var(--muted);
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+}
+
+.inspector-detail {
+  color: var(--muted);
+  font-size: 0.84rem;
+}
+
+.done-toggle[aria-pressed="true"] {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--card);
+}
+
+html[data-theme="dark"] .done-toggle[aria-pressed="true"] {
+  color: #101713;
+}
+
+.progress-line {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  flex-wrap: wrap;
+  margin-top: 0.7rem;
+  font-weight: 700;
+  font-size: 0.86rem;
+}
+
+.progress-line progress {
+  flex: 1 1 10rem;
+  height: 0.6rem;
+  accent-color: var(--accent);
+}
+
+.inspector-conflict {
+  display: block;
+  color: var(--danger);
+  font-size: 0.84rem;
+  font-weight: 700;
+}
+
+.progress-note {
+  margin: 0.55rem 0 0;
+  font-weight: 700;
+  font-size: 0.86rem;
+}
+
+.progress-actions {
+  margin-top: 0.6rem;
+}
+
+.add-window-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.45rem;
+  align-items: end;
+  margin-top: 0.55rem;
+}
+
+.add-window-row button {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+
+.window-status {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 700;
+  min-height: 0.2rem;
+}
+
+.invite-banner {
+  margin-bottom: 1rem;
+  border: 1px solid var(--border-strong);
+  border-left: 5px solid var(--primary);
+  border-radius: 14px;
+  background: var(--card-warm);
+  color: var(--ink);
+  padding: 0.85rem 1rem;
+  line-height: 1.45;
+}
+
+.invite-banner.invite-error {
+  border-left-color: var(--danger);
+}
+
+.invite-banner .action-row {
+  display: inline-flex;
+  margin-top: 0.4rem;
+}
+
+.invite-link-output {
+  width: 100%;
+  margin-top: 0.6rem;
+  font-family: var(--mono);
+  font-size: 0.74rem;
+}
+
+.invite-status {
+  margin: 0.5rem 0 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 700;
 }
 
 @media (max-width: 1180px) {
@@ -777,6 +925,10 @@ tr.active-strategy td {
   .metric-grid,
   .editor-column {
     grid-template-columns: 1fr;
+  }
+
+  .strategy-picker {
+    grid-column: auto;
   }
 
   .hero-strip {

@@ -62,13 +62,52 @@ Because raw recency can make a late cram look misleadingly strong, the exam-day 
 
 ### Schedule optimizer
 
-The scheduler first materializes exact 30-minute or 45-minute candidate blocks from availability, class and work conflicts, daily caps, exam times, and the sleep guard. Touching availability windows are merged before short pieces are dropped, blocked commitments are rounded outward to whole minutes so a short one never disappears, and candidate starts step by the greatest common divisor of the block length and the minimum spacing (at least 15 minutes) plus one right-aligned start per window. Candidates may overlap; every strategy assigns at most one of any overlapping set. Assignments never overlap blocked windows, never exceed daily caps, and repeat reviews obey minimum spacing. Slot timestamps are always recomputed from the day and minute fields, so a forged timestamp cannot move a block past an exam. Recall targets are course-level by default and can optionally be overridden on individual topics.
+The scheduler first materializes exact 30-minute or 45-minute candidate blocks from availability, class and work conflicts, daily caps, exam times, and the sleep guard. Every exam blocks its whole sitting for every course and every strategy: 90 minutes by default, or a course's optional `examDurationMinutes` (15 to 480) in the workspace JSON, including the part of a late exam that runs past midnight. Touching availability windows are merged before short pieces are dropped, blocked commitments are rounded outward to whole minutes so a short one never disappears, and candidate starts step by the greatest common divisor of the block length and the minimum spacing (at least 15 minutes) plus one right-aligned start per window. Candidates may overlap; every strategy assigns at most one of any overlapping set. Assignments never overlap blocked windows, never exceed daily caps, and repeat reviews obey minimum spacing. Slot timestamps are always recomputed from the day and minute fields, so a forged timestamp cannot move a block past an exam. Recall targets are course-level by default and can optionally be overridden on individual topics.
 
 For instances with at most four topics and six candidate slots, ExamBridge exhaustively enumerates assignments. The test suite compares this optimizer with an independent brute-force oracle. Larger instances use a deterministic hybrid: marginal-gain greedy construction, an equal-time feasible seed, and steepest single-slot local improvement under the exact objective. The strategy comparison then reports weakest-topic recall, exam recall, daily balance (Jain's index of daily study minutes, shown as a percent with the peak day), the time the last study block ends, and total minutes for the spaced plan, an equal split of the same slots, and a cram baseline. The cram baseline is labeled by its real window: each preset's `cramWindowHours` (26 to 32 hours), so the study-pod preset shows "Cram (last 30h)".
 
 ### Study-pod matcher
 
 Weekly free time is converted to absolute minute offsets. Pairwise and full-pod intersections are exact at minute resolution. Peer teaching matches a confident student scoring 4 or 5 with a classmate scoring 1 or 2. Small pods use branch-and-bound selection for maximum total mastery lift with teaching-load spread as the tie-break. Capacity only counts overlap pieces long enough for a whole session, and every candidate selection is confirmed by an exact placement search before it can win: starts are drawn from overlap starts plus whole session lengths, which is a complete set because any feasible plan can be shifted earlier onto those times. Larger or over-constrained pods use a deterministic balanced-greedy fallback.
+
+## Finals week, day by day
+
+Plans change during finals, so ExamBridge tracks what really happened:
+
+- **Mark done.** Click any day on the timeline, then press Mark done on each block you finished. Ticking a block never reshuffles the rest of the week. A finished block is pinned: it keeps its exact time in every strategy, still counts toward that day's study cap, keeps minimum spacing from other reviews of its topic, and stays in the plan even if you later change the block length, daily cap, availability, or strategy. A progress bar counts finished blocks.
+- **Missed a day? Re-plan remaining.** One button treats every unfinished block up to the selected day as not done, keeps your finished blocks as fixed history (they seed each topic's memory state), and re-optimizes every later day before each exam. Recall, the timeline, the recall chart, and the calendar export update at once, and a note says how exam-day recall moved. Undo re-plan and Clear progress are always one click away.
+- **Take a day off.** Any future day can be closed so no study lands on it.
+
+Progress lives in the workspace JSON under an optional `progress` object (`completed`, `skippedDays`, `replanFromDay`) with strict validation: finished blocks must name a real topic, may not overlap, and may not end after that course's exam. Importing JSON is stricter still: every finished block must also fit that day's free time, stay clear of exams, blocked commitments, and protected sleep, match the study block length, and stay within the day's cap. Your own autosaved plan is never thrown out for this. If you finish a block and later tighten your sleep or free hours, the block stays and the day inspector notes that it is outside your current free time, and exporting such a plan warns that the file will not import until they agree again.
+
+## Share a study pod with one link
+
+Copy study-pod invite link builds a link whose `#pod=` fragment holds the pod roster (names, weekly free windows, and topic confidence) plus a summary of the exam dates, encoded as compact base64url JSON. A study-group leader can text that one link to classmates, and each device opens the same pod and builds the same peer-teaching plan. There is no server: the fragment after `#` never leaves the browser in a page request. Opening a link only shows a join banner; nothing changes until the student presses Join this pod, and joining replaces only the pod roster, never the student's own courses or plan. Invite links are decoded with a strict hand-written base64url and UTF-8 decoder (canonical encoding only, no overlong UTF-8, no surrogates), a length cap, a prototype-key scan, and the same validation rules as a saved workspace. Because the link carries classmates' first names and free times, share it only inside your pod. A link only opens on other devices when ExamBridge itself is opened from a shared web address, such as a hosted copy; when the app runs from a file on disk or a local server, the link only opens on that same computer, and the app says so instead of claiming the link is ready to send.
+
+## Student-friendly inputs
+
+- Recall targets are entered as percents, such as 83, and stored as 0.83.
+- Familiarity is a 1 to 5 picker (1 = Just saw it, 5 = Confident) mapped to memory stability in days behind the scenes. An imported exact stability is never rewritten unless the student picks a new level.
+- The week start date picker moves the whole plan to the week you choose, and every label and calendar export follows it. Picking a midweek date selects that date's week, so classes and exams keep their weekdays.
+- The course and roster editors stay folded until opened, with a count on each (such as 4 courses).
+- An emptied number box is treated as an unsaved draft, never as zero or midnight.
+- Timeline columns are labeled by weekday and date, such as Mon 05-18, and exam markers use short course labels (Calc, Bio, Hist, CS) instead of clipped names.
+- Each classmate has an Add free window helper (day, start time, end time). The free-window text box still works and now accepts weekday names, such as Tue 16:15-18:30; a malformed entry is reported and never silently dropped.
+
+## Preset results
+
+Weakest-topic recall for the spaced plan against an equal split of the same slots and the cram baseline, from `compareStrategies` on each preset:
+
+| Preset | Spaced plan | Equal split | Cram |
+| --- | --- | --- | --- |
+| AP finals crunch | 88.9% | 77.1% | 83.1% |
+| STEM midterms | 90.2% | 84.4% | 86.0% |
+| Student athlete | 86.3% | 84.2% | 83.6% |
+| Commuter and part-time | 84.8% | 82.4% | 80.4% |
+| Four-person study pod | 90.0% | 83.3% | 84.7% |
+| Sleep-first recovery | 87.2% | 83.4% | 85.1% |
+
+The optimizer maximizes weighted exam-day recall, not the weakest topic directly, so the weakest-topic lead is a measured result on these presets rather than a guarantee for every workspace. Every preset exam falls on a weekday, and no strategy places a study block during any exam. On every preset the spaced plan's last block ends no later than the equal split's or the cram baseline's. The four-person study pod agrees to stop by 21:15 each night, and its spaced plan ends by 20:45 while using no more study minutes than the equal split. The student athlete keeps lights out by 21:30 before early practice.
 
 ## Exports and offline behavior
 
@@ -99,7 +138,7 @@ assets/                     generated application icons
 
 ## Privacy
 
-Workspaces are stored only in browser localStorage unless the student explicitly exports JSON, CSV, calendar, or Markdown files. There are no analytics, remote fonts, remote scripts, or external service calls.
+Workspaces are stored only in browser localStorage unless the student explicitly exports JSON, CSV, calendar, or Markdown files, or copies a study-pod invite link. There are no analytics, remote fonts, remote scripts, or external service calls.
 
 ## AI disclosure
 
