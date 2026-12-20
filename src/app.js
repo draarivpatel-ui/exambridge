@@ -69,6 +69,7 @@
     dayInspector: document.getElementById("day-inspector"),
     comparisonBody: document.querySelector("#comparison-table tbody"),
     comparisonCaption: document.getElementById("comparison-caption"),
+    comparisonMobileCaption: document.getElementById("comparison-mobile-caption"),
     comparisonCards: document.getElementById("comparison-cards"),
     courseEditor: document.getElementById("course-editor"),
     podEditor: document.getElementById("pod-editor"),
@@ -118,6 +119,7 @@
   let podFocusIndex = -1;
   let refreshTimer = 0;
   let resizeTimer = 0;
+  let clipboardGeneration = 0;
   let lastValidWorkspace = null;
   let draftInvalid = false;
   // Boot-time guard: when the saved workspace fails current validation it is kept untouched in
@@ -490,15 +492,18 @@
     if (!comparison) {
       elements.comparisonBody.innerHTML = "";
       elements.comparisonCaption.textContent = "";
+      elements.comparisonMobileCaption.textContent = "";
       elements.comparisonCards.innerHTML = "";
       return;
     }
     const spaced = comparison.spaced.metrics;
     const equal = comparison.equal.metrics;
     const pair = percentPair(spaced.worstTopicRecallPercent, equal.worstTopicRecallPercent);
-    elements.comparisonCaption.textContent = spaced.totalMinutes === equal.totalMinutes ?
+    const captionText = spaced.totalMinutes === equal.totalMinutes ?
       "Weakest topic vs equal split at the same " + spaced.totalMinutes + " study minutes: " + pair[0] + " vs " + pair[1] + "." :
       "Weakest topic vs equal split: " + pair[0] + " vs " + pair[1] + " (" + spaced.totalMinutes + " vs " + equal.totalMinutes + " study minutes).";
+    elements.comparisonCaption.textContent = captionText;
+    elements.comparisonMobileCaption.textContent = captionText;
     const strategies = ["spaced_optimal", "equal_time", "cram_last_minute"];
     elements.comparisonBody.innerHTML = strategies.map(function rowHtml(strategy) {
       const metrics = resultForStrategy(strategy).metrics;
@@ -2409,10 +2414,19 @@
       if (!markdown) {
         return;
       }
+      const generation = ++clipboardGeneration;
+      function isCurrentCopy() {
+        return generation === clipboardGeneration;
+      }
       function restoreButton() {
-        elements.copyMarkdownButton.textContent = "Copy brief";
+        if (isCurrentCopy()) {
+          elements.copyMarkdownButton.textContent = "Copy brief";
+        }
       }
       function copied() {
+        if (!isCurrentCopy()) {
+          return;
+        }
         elements.markdownCopyOutput.hidden = true;
         elements.markdownCopyOutput.value = "";
         elements.copyStatus.textContent = "Brief copied to the clipboard.";
@@ -2420,6 +2434,9 @@
         window.setTimeout(restoreButton, 1200);
       }
       function manualCopyFallback() {
+        if (!isCurrentCopy()) {
+          return;
+        }
         elements.markdownCopyOutput.value = markdown;
         elements.markdownCopyOutput.hidden = false;
         elements.markdownCopyOutput.focus();
@@ -2449,7 +2466,12 @@
       storageLocked = false;
       storageWarning = "";
       pendingUserEdit = false;
+      clipboardGeneration += 1;
       elements.jsonIo.value = "";
+      elements.markdownCopyOutput.value = "";
+      elements.markdownCopyOutput.hidden = true;
+      elements.copyStatus.textContent = "";
+      elements.copyMarkdownButton.textContent = "Copy brief";
       renderCourseEditor();
       renderPodEditor();
       recompute(false);

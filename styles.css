@@ -676,6 +676,10 @@ tr.active-strategy td {
   font-weight: 800;
 }
 
+.comparison-mobile-caption {
+  display: none;
+}
+
 .comparison-cards {
   display: none;
 }
@@ -928,6 +932,15 @@ html[data-theme="dark"] .done-toggle[aria-pressed="true"] {
 @media (max-width: 560px) {
   .table-wrap {
     display: none;
+  }
+
+  .comparison-mobile-caption {
+    display: block;
+    margin: 0 0 0.7rem;
+    color: var(--ink);
+    font-size: 0.86rem;
+    font-weight: 700;
+    line-height: 1.4;
   }
 
   .comparison-cards {

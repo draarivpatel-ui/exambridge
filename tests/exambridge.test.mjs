@@ -896,7 +896,7 @@ test("Sol review: full-width CSV formula prefixes and Markdown brackets are neut
 test("Sol review: service worker only deletes its own older caches", async function () {
   const swCode = readFileSync(path.join(projectRoot, "sw.js"), "utf8");
   const currentName = /CACHE_PREFIX\s*=\s*"([^"]+)"/.exec(swCode)[1] + /CACHE_NAME\s*=\s*CACHE_PREFIX\s*\+\s*"([^"]+)"/.exec(swCode)[1];
-  equal(currentName, "exambridge-cache-v5", "core asset changes ship in a bumped service-worker cache");
+  equal(currentName, "exambridge-cache-v6", "core asset changes ship in a bumped service-worker cache");
   const listeners = {};
   const deleted = [];
   const fakeCaches = {
@@ -1717,6 +1717,67 @@ test("E1 regression: copy brief denial selects a separate manual fallback", asyn
   ok(missing.element("copy-status").textContent.includes("manual copy"), "a missing clipboard API explains the fallback");
 });
 
+test("review regression: reset clears copy feedback and stale clipboard results", async function () {
+  let pendingMode = false;
+  const pendingWrites = [];
+  const written = [];
+  let unhandled = 0;
+  function countUnhandled() {
+    unhandled += 1;
+  }
+  async function settleClipboard() {
+    await new Promise(function settle(resolve) { setImmediate(resolve); });
+    await new Promise(function settle(resolve) { setImmediate(resolve); });
+  }
+  const clipboard = {
+    writeText(text) {
+      written.push(text);
+      if (!pendingMode) {
+        return Promise.reject(new Error("denied"));
+      }
+      let controls = null;
+      const promise = new Promise(function pending(resolve, reject) {
+        controls = { resolve, reject };
+      });
+      pendingWrites.push(controls);
+      return promise;
+    }
+  };
+  process.on("unhandledRejection", countUnhandled);
+  try {
+    const app = bootApp(null, { navigator: { clipboard } });
+    app.element("copy-markdown-button").listeners.click();
+    await settleClipboard();
+    equal(app.element("markdown-copy-output").hidden, false, "the initial denied copy reveals the manual fallback");
+    ok(app.element("markdown-copy-output").value.includes("# ExamBridge Study Brief"), "the initial denied copy fills the manual fallback");
+    ok(app.element("copy-status").textContent.includes("manual copy"), "the initial denied copy explains the manual fallback");
+
+    app.element("reset-button").listeners.click();
+    equal(app.element("markdown-copy-output").value, "", "reset empties the manual-copy brief");
+    equal(app.element("markdown-copy-output").hidden, true, "reset hides the manual-copy brief");
+    equal(app.element("copy-status").textContent, "", "reset clears the copy status message");
+    equal(app.element("copy-markdown-button").textContent, "Copy brief", "reset restores the copy button label");
+
+    pendingMode = true;
+    app.element("copy-markdown-button").listeners.click();
+    app.element("copy-markdown-button").listeners.click();
+    equal(pendingWrites.length, 2, "two clipboard writes are pending before the second reset");
+    app.element("reset-button").listeners.click();
+    pendingWrites[0].resolve();
+    pendingWrites[1].reject(new Error("denied after reset"));
+    await settleClipboard();
+    app.flushTimers();
+    equal(app.element("markdown-copy-output").value, "", "stale clipboard completion never repopulates the manual-copy brief");
+    equal(app.element("markdown-copy-output").hidden, true, "stale clipboard completion never reveals the manual-copy brief");
+    equal(app.element("copy-status").textContent, "", "stale clipboard completion never restores the copy status");
+    equal(app.element("copy-markdown-button").textContent, "Copy brief", "stale clipboard timers never change the reset copy button");
+    equal(written.length, 3, "all three copy clicks reached the clipboard API");
+  } finally {
+    process.removeListener("unhandledRejection", countUnhandled);
+  }
+  equal(unhandled, 0, "clipboard rejections before and after reset stay handled");
+});
+
 test("E2 regression: light accents, canvas colors, and focus ring meet contrast targets", function () {
   const css = readFileSync(path.join(projectRoot, "styles.css"), "utf8");
   const appCode = readFileSync(path.join(projectRoot, "src", "app.js"), "utf8");
@@ -1766,6 +1827,30 @@ test("E4 regression: mobile comparison rows become stacked cards", function () {
   ok(/\.table-wrap\s*\{\s*display:\s*none;/.test(mobile), "the clipped horizontal table is replaced on narrow screens");
   ok(/\.comparison-cards\s*\{\s*display:\s*grid;/.test(mobile), "the stacked comparison cards are shown on narrow screens");
   ok(/\.comparison-card dl div[\s\S]*justify-content:\s*space-between;/.test(mobile), "card metrics keep labels and values together");
+});
+
+test("review regression: mobile comparison cards keep the caption framing", function () {
+  const app = bootApp(null);
+  const caption = app.element("comparison-caption").textContent;
+  const mobileCaption = app.element("comparison-mobile-caption").textContent;
+  ok(caption.includes("Weakest topic vs equal split"), "the table caption keeps the comparison framing");
+  equal(mobileCaption, caption, "the mobile comparison framing mirrors the table caption");
+
+  const html = readFileSync(path.join(projectRoot, "index.html"), "utf8");
+  const tableIndex = html.indexOf("id=\"comparison-table\"");
+  const mobileCaptionIndex = html.indexOf("id=\"comparison-mobile-caption\"");
+  const cardsIndex = html.indexOf("id=\"comparison-cards\"");
+  greater(mobileCaptionIndex, tableIndex, "the mobile caption is part of the comparison section after the table");
+  less(mobileCaptionIndex, cardsIndex, "the mobile caption renders above the stacked cards");
+
+  const css = readFileSync(path.join(projectRoot, "styles.css"), "utf8");
+  const start = css.indexOf("@media (max-width: 560px)");
+  const end = css.indexOf("@media (max-width: 1180px)");
+  ok(start >= 0 && end > start, "the mobile comparison media query exists");
+  const base = css.slice(0, start);
+  const mobile = css.slice(start, end);
+  ok(/\.comparison-mobile-caption\s*\{\s*display:\s*none;/.test(base), "the duplicate mobile caption stays hidden on desktop");
+  ok(/\.comparison-mobile-caption\s*\{[\s\S]*?display:\s*block;/.test(mobile), "the comparison framing becomes visible when the table is replaced");
 });
 
 test("E5 regression: narrow pod maps wrap the summary instead of clipping it", function () {
