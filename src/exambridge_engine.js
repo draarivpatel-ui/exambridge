@@ -899,7 +899,7 @@
   }
 
   function hourLabel(minutes) {
-    const total = Math.round(minutes);
+    const total = Math.max(0, Math.round(minutes));
     const hour = Math.floor(total / 60) % 24;
     const minute = total % 60;
     return pad2(hour) + ":" + pad2(minute);

@@ -81,6 +81,7 @@
     importJsonButton: document.getElementById("import-json-button"),
     downloadCsvButton: document.getElementById("download-csv-button"),
     downloadIcsButton: document.getElementById("download-ics-button"),
+    utcTimesToggle: document.getElementById("utc-times-toggle"),
     copyMarkdownButton: document.getElementById("copy-markdown-button"),
     copyStatus: document.getElementById("copy-status"),
     markdownCopyOutput: document.getElementById("markdown-copy-output"),
@@ -2017,6 +2018,16 @@
     window.setTimeout(function revoke() { URL.revokeObjectURL(url); }, 200);
   }
 
+  function syncUtcOffsetMinutes() {
+    // The engine reads the offset from the result workspace, so keep the workspace and the
+    // active result in step with the browser offset when UTC export is enabled.
+    const offsetMinutes = -(new Date().getTimezoneOffset());
+    state.workspace.meta.utcOffsetMinutes = offsetMinutes;
+    if (activeResult) {
+      activeResult.workspace.meta.utcOffsetMinutes = offsetMinutes;
+    }
+  }
+
   function markdownForActivePlan() {
     return activeResult ? engine.exportMarkdownBrief(activeResult, podResult) : "";
   }
@@ -2401,7 +2412,11 @@
     });
     elements.downloadIcsButton.addEventListener("click", function onIcs() {
       if (activeResult) {
-        downloadText("exambridge-study-plan.ics", engine.exportScheduleICS(activeResult, { utc: false }), "text/calendar;charset=utf-8");
+        const utc = Boolean(elements.utcTimesToggle && elements.utcTimesToggle.checked);
+        if (utc) {
+          syncUtcOffsetMinutes();
+        }
+        downloadText("exambridge-study-plan.ics", engine.exportScheduleICS(activeResult, { utc: utc }), "text/calendar;charset=utf-8");
       }
     });
     elements.downloadMarkdownButton.addEventListener("click", function onMarkdown() {
@@ -2501,8 +2516,11 @@
 
   if ("serviceWorker" in navigator && window.location.protocol !== "file:") {
     window.addEventListener("load", function registerServiceWorker() {
-      navigator.serviceWorker.register("sw.js").catch(function swallowRegistrationError() {
-        return undefined;
+      navigator.serviceWorker.register("./sw.js", { scope: "./" }).catch(function showOfflineNotice() {
+        // file: boots never reach this handler; only http(s) registration failures surface here.
+        if (elements.saveState) {
+          elements.saveState.textContent = "Offline mode unavailable";
+        }
       });
     });
   }

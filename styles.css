@@ -490,6 +490,21 @@ html[data-theme="dark"] .strategy-button.active {
   margin-top: 0.7rem;
 }
 
+.utc-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.utc-toggle input {
+  accent-color: var(--accent);
+  margin: 0;
+}
+
 .confidence-list {
   display: grid;
   gap: 0.4rem;
@@ -1099,5 +1114,19 @@ html[data-theme="dark"] .done-toggle[aria-pressed="true"] {
   .print-brief th,
   .print-brief td {
     padding: 2.2pt 3pt;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+
+  button:hover {
+    transform: none;
   }
 }

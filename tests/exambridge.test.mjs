@@ -1,7 +1,7 @@
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
@@ -188,6 +188,8 @@ function bootApp(initialStorage, options) {
   const store = new Map(initialStorage == null ? [] : [[STORAGE_KEY, initialStorage]]);
   const writes = [];
   const replaced = [];
+  const downloads = [];
+  const windowListeners = {};
   const timers = new Map();
   let nextTimer = 1;
   const fillTexts = [];
@@ -247,7 +249,12 @@ function bootApp(initialStorage, options) {
     devicePixelRatio: 1,
     location: Object.assign({ protocol: "file:", hash: "", href: "file:///exambridge/index.html", pathname: "/exambridge/index.html", search: "" }, options && options.location),
     history: { replaceState(stateValue, title, url) { replaced.push(url); } },
-    addEventListener() {},
+    addEventListener(type, handler) {
+      if (!windowListeners[type]) {
+        windowListeners[type] = [];
+      }
+      windowListeners[type].push(handler);
+    },
     confirm() { return true; },
     setTimeout(callback) { timers.set(nextTimer, callback); nextTimer += 1; return nextTimer - 1; },
     clearTimeout(id) { timers.delete(id); }
@@ -262,12 +269,18 @@ function bootApp(initialStorage, options) {
     document: documentObject,
     localStorage: localStorageObject,
     navigator: (options && options.navigator) || {},
+    Blob: function Blob(parts, blobOptions) { this.parts = parts; this.type = blobOptions && blobOptions.type; },
+    URL: {
+      createObjectURL(blob) { downloads.push(blob); return "blob:exambridge-" + downloads.length; },
+      revokeObjectURL() {}
+    },
     getComputedStyle() { return { fontFamily: "sans-serif", getPropertyValue() { return "#123456"; } }; },
     console
   }, { filename: "app.js" });
   return {
     writes,
     replaced,
+    downloads,
     fillTexts,
     element: documentObject.getElementById,
     click(elementId, dataset) {
@@ -276,6 +289,9 @@ function bootApp(initialStorage, options) {
       documentObject.getElementById(elementId).listeners.click({ target });
     },
     saved() { return localStorageObject.getItem(STORAGE_KEY); },
+    fireWindowEvent(type) {
+      (windowListeners[type] || []).forEach(function run(handler) { handler(); });
+    },
     flushTimers() {
       const pending = Array.from(timers.values());
       timers.clear();
@@ -896,7 +912,7 @@ test("Sol review: full-width CSV formula prefixes and Markdown brackets are neut
 test("Sol review: service worker only deletes its own older caches", async function () {
   const swCode = readFileSync(path.join(projectRoot, "sw.js"), "utf8");
   const currentName = /CACHE_PREFIX\s*=\s*"([^"]+)"/.exec(swCode)[1] + /CACHE_NAME\s*=\s*CACHE_PREFIX\s*\+\s*"([^"]+)"/.exec(swCode)[1];
-  equal(currentName, "exambridge-cache-v6", "core asset changes ship in a bumped service-worker cache");
+  equal(currentName, "exambridge-cache-v7", "core asset changes ship in a bumped service-worker cache");
   const listeners = {};
   const deleted = [];
   const fakeCaches = {
@@ -1881,6 +1897,116 @@ test("the real page has every element the app uses, the invite banner first, and
     const details = new RegExp("<details class=\"editor-details\" id=\"" + name + "-details\">[\\s\\S]*?</details>").exec(html);
     ok(details && details[0].includes("id=\"" + name + "-editor\""), name + " editor is inside an accordion that starts closed");
     ok(!details[0].includes("copy-invite-button"), name + " accordion does not hide the invite button");
+  });
+});
+
+test("Audit regression: root ships a 0-byte .nojekyll and reduced-motion styles", function () {
+  const noJekyllPath = path.join(projectRoot, ".nojekyll");
+  equal(existsSync(noJekyllPath), true, ".nojekyll exists at the repo root");
+  equal(statSync(noJekyllPath).isFile(), true, ".nojekyll is a regular file");
+  equal(statSync(noJekyllPath).size, 0, ".nojekyll is exactly 0 bytes");
+  const css = readFileSync(path.join(projectRoot, "styles.css"), "utf8");
+  const motion = /@media \(prefers-reduced-motion: reduce\)\s*\{([\s\S]*?)\n\}/.exec(css);
+  ok(motion, "styles.css includes a prefers-reduced-motion media query");
+  ok(motion[1].includes("transition-duration: 0.01ms !important;"), "reduced motion collapses transitions to 0.01ms !important");
+  ok(motion[1].includes("animation-duration: 0.01ms !important;"), "reduced motion collapses animations to 0.01ms !important");
+  ok(/button:hover\s*\{[\s\S]*?transform:\s*none;/.test(motion[1]), "reduced motion removes the button hover lift");
+});
+
+test("Audit regression: hourLabel clamps negative minutes to midnight", function () {
+  equal(engine.hourLabel(-30), "00:00", "hourLabel(-30) returns 00:00 instead of a negative clock time");
+  equal(engine.hourLabel(-0.5), "00:00", "fractional negative minutes clamp to 00:00");
+  equal(engine.hourLabel(-1439), "00:00", "large negative minutes clamp to 00:00");
+  equal(engine.hourLabel(0), "00:00", "zero stays midnight");
+  equal(engine.hourLabel(90), "01:30", "positive labels are unchanged");
+  equal(engine.hourLabel(1439), "23:59", "end-of-day labels are unchanged");
+});
+
+test("Audit regression: app.js registers the scoped service worker and fails soft", async function () {
+  const appCode = readFileSync(path.join(projectRoot, "src", "app.js"), "utf8");
+  ok(/navigator\.serviceWorker\.register\("\.\/sw\.js",\s*\{\s*scope:\s*"\.\/"\s*\}\)/.test(appCode), "app.js registers ./sw.js with scope ./");
+  ok(/window\.location\.protocol !== "file:"/.test(appCode), "file: boots keep the graceful no-service-worker fallback");
+  ok(appCode.includes("Offline mode unavailable"), "http(s) registration failures can surface an offline notice");
+  ok(/if \(elements\.saveState\)/.test(appCode), "the offline notice is guarded on the save-state element existing");
+
+  const calls = [];
+  const app = bootApp(null, {
+    location: { protocol: "https:", href: "hosted/index.html" },
+    navigator: { serviceWorker: { register(scriptURL, options) { calls.push([scriptURL, options]); return Promise.resolve(); } } }
+  });
+  app.fireWindowEvent("load");
+  equal(calls.length, 1, "the load event makes exactly one registration attempt");
+  equal(calls[0][0], "./sw.js", "the registered script URL is ./sw.js");
+  equal(calls[0][1] && calls[0][1].scope, "./", "the registration scope is ./");
+  equal(app.element("save-state").textContent, "Autosaved locally", "a successful registration leaves the save state alone");
+
+  const failing = bootApp(null, {
+    location: { protocol: "https:", href: "hosted/index.html" },
+    navigator: { serviceWorker: { register() { return Promise.reject(new Error("denied")); } } }
+  });
+  failing.fireWindowEvent("load");
+  await Promise.resolve();
+  await Promise.resolve();
+  equal(failing.element("save-state").textContent, "Offline mode unavailable", "an http(s) registration failure surfaces the offline notice");
+
+  const fileCalls = [];
+  const fileApp = bootApp(null, {
+    navigator: { serviceWorker: { register() { fileCalls.push(1); return Promise.resolve(); } } }
+  });
+  fileApp.fireWindowEvent("load");
+  equal(fileCalls.length, 0, "file: boots never attempt service worker registration");
+  equal(fileApp.element("save-state").textContent, "Autosaved locally", "file: boots show no offline error");
+});
+
+test("Audit regression: the UTC times checkbox drives the ICS export", function () {
+  const appCode = readFileSync(path.join(projectRoot, "src", "app.js"), "utf8");
+  const html = readFileSync(path.join(projectRoot, "index.html"), "utf8");
+  equal(html.split("id=\"utc-times-toggle\"").length - 1, 1, "index.html has exactly one UTC times checkbox");
+  ok(/getElementById\("utc-times-toggle"\)/.test(appCode), "app.js looks up the UTC times checkbox");
+  ok(/exportScheduleICS\(activeResult,\s*\{\s*utc:\s*utc\s*\}\)/.test(appCode), "the ICS export passes the checkbox state through as the utc option");
+  ok(appCode.includes("-(new Date().getTimezoneOffset())"), "the workspace UTC offset syncs from the browser offset");
+
+  const app = bootApp(null);
+  const toggle = app.element("utc-times-toggle");
+  equal(Boolean(toggle.checked), false, "the UTC times checkbox starts unchecked");
+
+  app.element("download-ics-button").listeners.click({});
+  equal(app.downloads.length, 1, "the unchecked export downloads one calendar file");
+  const localLines = String(app.downloads[0].parts[0]).split("\r\n").filter(function pick(line) { return line.indexOf("DTSTART:") === 0; });
+  greater(localLines.length, 0, "the local export contains DTSTART lines");
+  equal(localLines.every(function noZ(line) { return !line.endsWith("Z"); }), true, "the unchecked export emits floating local DTSTART values");
+
+  toggle.checked = true;
+  app.element("download-ics-button").listeners.click({});
+  equal(app.downloads.length, 2, "the checked export downloads a second calendar file");
+  const utcLines = String(app.downloads[1].parts[0]).split("\r\n").filter(function pick(line) { return line.indexOf("DTSTART:") === 0; });
+  greater(utcLines.length, 0, "the UTC export contains DTSTART lines");
+  equal(utcLines.every(function hasZ(line) { return /DTSTART:\d{8}T\d{6}Z$/.test(line); }), true, "the checked export emits DTSTART:...Z values");
+
+  toggle.checked = false;
+  app.element("download-ics-button").listeners.click({});
+  const relocalLines = String(app.downloads[2].parts[0]).split("\r\n").filter(function pick(line) { return line.indexOf("DTSTART:") === 0; });
+  equal(relocalLines.every(function noZ(line) { return !line.endsWith("Z"); }), true, "unchecking the box returns to floating local DTSTART values");
+});
+
+test("Audit regression: UTC ICS export shifts local stamps by the workspace offset", function () {
+  function stampMillis(stamp) {
+    return Date.UTC(Number(stamp.slice(0, 4)), Number(stamp.slice(4, 6)) - 1, Number(stamp.slice(6, 8)),
+      Number(stamp.slice(9, 11)), Number(stamp.slice(11, 13)), Number(stamp.slice(13, 15)));
+  }
+  const workspace = singleTopicWorkspace({});
+  workspace.meta.utcOffsetMinutes = 60;
+  const result = engine.scheduleWorkspace(workspace, "spaced_optimal");
+  greater(result.blocks.length, 0, "the fixture schedules at least one study block");
+  const localLines = engine.exportScheduleICS(result, { utc: false }).split("\r\n").filter(function pick(line) { return line.indexOf("DTSTART:") === 0; });
+  const utcLines = engine.exportScheduleICS(result, { utc: true }).split("\r\n").filter(function pick(line) { return line.indexOf("DTSTART:") === 0; });
+  equal(localLines.length, utcLines.length, "both exports emit one DTSTART per block");
+  equal(localLines.every(function noZ(line) { return !line.endsWith("Z"); }), true, "the local export keeps floating times");
+  equal(utcLines.every(function hasZ(line) { return /Z$/.test(line); }), true, "the UTC export appends Z to every DTSTART");
+  utcLines.forEach(function compareShift(line, index) {
+    const localStamp = localLines[index].slice("DTSTART:".length);
+    const utcStamp = line.slice("DTSTART:".length, -1);
+    equal(stampMillis(utcStamp) - stampMillis(localStamp), -60 * 60000, "the UTC stamp is the local stamp shifted back by the +60 offset");
   });
 });
 
