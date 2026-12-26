@@ -8,6 +8,25 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" type="image/png" sizes="192x192" href="assets/icon-192.png">
   <link rel="apple-touch-icon" href="assets/icon-192.png">
+  <script>
+    // Set the theme before the stylesheet paints so a dark-OS visitor never sees a
+    // light flash. A stored theme wins; otherwise follow the OS preference.
+    (function () {
+      var theme = null;
+      try {
+        var stored = JSON.parse(localStorage.getItem("exambridge.workspace.v1") || "null");
+        if (stored && (stored.theme === "dark" || stored.theme === "light")) {
+          theme = stored.theme;
+        }
+      } catch (error) {
+        theme = null;
+      }
+      if (theme === null) {
+        theme = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+      }
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
   <link rel="stylesheet" href="styles.css">
   <script src="src/exambridge_engine.js"></script>
   <script src="src/presets.js"></script>

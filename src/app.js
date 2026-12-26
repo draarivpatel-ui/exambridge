@@ -104,7 +104,10 @@
     presetId: DEFAULT_PRESET_ID,
     selectedDay: 0,
     curveCourse: "all",
-    theme: "light"
+    theme: "light",
+    // True once the student picks a theme with the toggle; until then the OS
+    // prefers-color-scheme setting drives the theme and follows live changes.
+    themeOverride: false
   };
 
   let comparison = null;
@@ -239,6 +242,7 @@
         }
         if (stored.theme === "dark" || stored.theme === "light") {
           state.theme = stored.theme;
+          state.themeOverride = true;
         }
         if (typeof stored.curveCourse === "string") {
           state.curveCourse = stored.curveCourse;
@@ -249,6 +253,9 @@
       }
     } catch (error) {
       state.workspace = defaultWorkspace();
+    }
+    if (!state.themeOverride) {
+      state.theme = prefersDarkScheme() ? "dark" : "light";
     }
   }
 
@@ -272,7 +279,9 @@
           strategy: state.strategy,
           presetId: state.presetId,
           curveCourse: state.curveCourse,
-          theme: state.theme
+          // Only an explicit toggle choice is persisted; an OS-followed theme stays
+          // unstored so the next boot keeps following the OS preference.
+          theme: state.themeOverride ? state.theme : null
         }));
       }
       elements.saveState.textContent = "Autosaved locally";
@@ -315,6 +324,11 @@
     elements.presetSelect.innerHTML = presets.listPresets().map(function optionFor(preset) {
       return "<option value='" + escapeHtml(preset.id) + "'>" + escapeHtml(preset.name) + "</option>";
     }).join("");
+  }
+
+  function prefersDarkScheme() {
+    return typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-color-scheme: dark)").matches;
   }
 
   function applyTheme() {
@@ -2239,6 +2253,7 @@
       }
     });
     elements.themeToggle.addEventListener("click", function onTheme() {
+      state.themeOverride = true;
       state.theme = state.theme === "dark" ? "light" : "dark";
       applyTheme();
       drawTimeline();
@@ -2246,6 +2261,24 @@
       drawPodMap();
       persistState();
     });
+    if (typeof window.matchMedia === "function") {
+      const schemeQuery = window.matchMedia("(prefers-color-scheme: dark)");
+      const followScheme = function onSchemeChange(event) {
+        if (state.themeOverride) {
+          return;
+        }
+        state.theme = event.matches ? "dark" : "light";
+        applyTheme();
+        drawTimeline();
+        drawRecallCurve();
+        drawPodMap();
+      };
+      if (typeof schemeQuery.addEventListener === "function") {
+        schemeQuery.addEventListener("change", followScheme);
+      } else if (typeof schemeQuery.addListener === "function") {
+        schemeQuery.addListener(followScheme);
+      }
+    }
     elements.timelineCanvas.addEventListener("click", function onTimelineClick(event) {
       const x = canvasPoint(elements.timelineCanvas, event).x;
       const region = timelineRegions.find(function findRegion(item) { return x >= item.x0 && x <= item.x1; });

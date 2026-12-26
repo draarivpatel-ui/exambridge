@@ -1,5 +1,5 @@
 const CACHE_PREFIX = "exambridge-cache-";
-const CACHE_NAME = CACHE_PREFIX + "v9";
+const CACHE_NAME = CACHE_PREFIX + "v10";
 const CACHE_ASSETS = [
   "./",
   "index.html",
@@ -45,7 +45,8 @@ self.addEventListener("fetch", function onFetch(event) {
   event.respondWith(
     caches.open(CACHE_NAME).then(function ownCache(cache) {
       // Only ever read from ExamBridge's own cache, never another app's cache on this origin.
-      return cache.match(event.request);
+      // ignoreSearch lets one cached copy serve any query-string variant of the same URL.
+      return cache.match(event.request, { ignoreSearch: true });
     }).then(function cachedMatch(cached) {
       if (cached) {
         return cached;

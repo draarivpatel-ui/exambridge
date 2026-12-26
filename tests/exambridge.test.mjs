@@ -259,6 +259,9 @@ function bootApp(initialStorage, options) {
     setTimeout(callback) { timers.set(nextTimer, callback); nextTimer += 1; return nextTimer - 1; },
     clearTimeout(id) { timers.delete(id); }
   };
+  if (options && options.matchMedia) {
+    windowObject.matchMedia = options.matchMedia;
+  }
   const localStorageObject = {
     getItem(key) { return store.has(key) ? store.get(key) : null; },
     setItem(key, value) { writes.push(["set", key]); store.set(key, String(value)); },
@@ -282,6 +285,7 @@ function bootApp(initialStorage, options) {
     replaced,
     downloads,
     fillTexts,
+    root: documentObject.documentElement,
     element: documentObject.getElementById,
     click(elementId, dataset) {
       const button = { dataset: dataset || {}, disabled: false };
@@ -912,7 +916,7 @@ test("Sol review: full-width CSV formula prefixes and Markdown brackets are neut
 test("Sol review: service worker only deletes its own older caches", async function () {
   const swCode = readFileSync(path.join(projectRoot, "sw.js"), "utf8");
   const currentName = /CACHE_PREFIX\s*=\s*"([^"]+)"/.exec(swCode)[1] + /CACHE_NAME\s*=\s*CACHE_PREFIX\s*\+\s*"([^"]+)"/.exec(swCode)[1];
-  equal(currentName, "exambridge-cache-v9", "core asset changes ship in a bumped service-worker cache");
+  equal(currentName, "exambridge-cache-v10", "core asset changes ship in a bumped service-worker cache");
   const listeners = {};
   const deleted = [];
   const fakeCaches = {
@@ -1042,11 +1046,17 @@ test("Sol review: service worker reads only its own cache for fetch and navigati
     "other-app-cache": new Map([["index.html", "foreign-index"], ["src/app.js", "foreign-app"], ["shared.json", "foreign-json"]])
   };
   const keyOf = function keyOf(request) { return typeof request === "string" ? request : request.url; };
+  const matchCalls = [];
   const fakeCaches = {
     open(name) {
       opened.push(name);
       return Promise.resolve({
-        match(request) { return Promise.resolve(contents[name].get(keyOf(request))); },
+        match(request, options) {
+          const key = keyOf(request);
+          matchCalls.push({ name, key, ignoreSearch: Boolean(options && options.ignoreSearch) });
+          const lookup = options && options.ignoreSearch ? key.split("?")[0] : key;
+          return Promise.resolve(contents[name].get(lookup));
+        },
         put(request, response) { contents[name].set(keyOf(request), response); return Promise.resolve(); }
       });
     },
@@ -1069,6 +1079,8 @@ test("Sol review: service worker reads only its own cache for fetch and navigati
     return response;
   }
   equal(await respond({ url: "src/app.js" }), "own-app", "a cached asset comes from the ExamBridge cache");
+  equal(await respond({ url: "src/app.js?utm_source=audit" }), "own-app", "a query-string variant is served from the same cached copy");
+  ok(matchCalls.some(function called(call) { return call.key === "src/app.js?utm_source=audit" && call.ignoreSearch; }), "the cache lookup passes ignoreSearch for request URLs");
   equal((await respond({ url: "shared.json" })).body, "network:shared.json", "an asset held only by another app's cache goes to the network");
   online = false;
   equal(await respond({ url: "missing-page", mode: "navigate" }), "own-index", "offline navigation falls back to the ExamBridge index");
@@ -2173,6 +2185,129 @@ test("WCAG 2.1 SC 1.4.11: --border-strong holds at least 3:1 contrast against al
       greater(ratio(border, bg), 3.0, theme.name + " --border-strong (" + border + ") vs " + bgName + " (" + bg + ") must exceed 3:1");
     });
   });
+});
+
+test("v10 regression: the OS color scheme drives the theme until the student toggles", function () {
+  function schemeQuery(initialDark) {
+    const listeners = [];
+    const query = {
+      matches: initialDark,
+      media: "(prefers-color-scheme: dark)",
+      addEventListener(type, handler) { if (type === "change") { listeners.push(handler); } },
+      addListener(handler) { listeners.push(handler); },
+      removeEventListener() {},
+      setDark(value) {
+        query.matches = value;
+        listeners.forEach(function fire(handler) { handler({ matches: value }); });
+      }
+    };
+    return query;
+  }
+  function bootWithScheme(dark, stored) {
+    const query = schemeQuery(dark);
+    const app = bootApp(stored, { matchMedia: function matchMedia() { return query; } });
+    return { app, query };
+  }
+
+  const darkBoot = bootWithScheme(true, null);
+  equal(darkBoot.app.root.dataset.theme, "dark", "a dark OS boots the dark theme with no saved theme");
+  equal(darkBoot.app.element("theme-toggle").textContent, "Paper mode", "the toggle offers the way back to paper mode");
+  equal(JSON.parse(darkBoot.app.saved()).theme, null, "an OS-followed theme is never persisted as a choice");
+  const lightBoot = bootWithScheme(false, null);
+  equal(lightBoot.app.root.dataset.theme, "light", "a light OS boots the light theme with no saved theme");
+  equal(lightBoot.app.element("theme-toggle").textContent, "Evening mode", "the light boot offers evening mode");
+
+  const storedLight = JSON.stringify({ workspace: smallWorkspace(), strategy: "spaced_optimal", presetId: "study_pod_four", theme: "light" });
+  const storedBoot = bootWithScheme(true, storedLight);
+  equal(storedBoot.app.root.dataset.theme, "light", "a saved theme overrides the OS preference at boot");
+
+  darkBoot.query.setDark(false);
+  equal(darkBoot.app.root.dataset.theme, "light", "the theme follows a live OS change to light");
+  equal(darkBoot.app.element("theme-toggle").textContent, "Evening mode", "the toggle label follows the OS change");
+  darkBoot.query.setDark(true);
+  equal(darkBoot.app.root.dataset.theme, "dark", "the theme follows a live OS change back to dark");
+
+  lightBoot.app.element("theme-toggle").listeners.click();
+  equal(lightBoot.app.root.dataset.theme, "dark", "the toggle still switches the theme by hand");
+  equal(JSON.parse(lightBoot.app.saved()).theme, "dark", "a manual choice is persisted");
+  lightBoot.query.setDark(true);
+  equal(lightBoot.app.root.dataset.theme, "dark", "an OS change never overrides a manual choice");
+  lightBoot.query.setDark(false);
+  equal(lightBoot.app.root.dataset.theme, "dark", "the manual choice survives further OS changes");
+
+  const noMatchMedia = bootApp(null);
+  equal(noMatchMedia.root.dataset.theme, "light", "without matchMedia the boot falls back to the light theme");
+});
+
+test("v10 regression: dark primary buttons, inspector detail, brand mark, and danger borders clear their contrast floors", function () {
+  const css = readFileSync(path.join(projectRoot, "styles.css"), "utf8");
+  const rootBlock = /:root\s*\{([\s\S]*?)\}/.exec(css)[1];
+  const darkBlock = /html\[data-theme="dark"\]\s*\{([\s\S]*?)\}/.exec(css)[1];
+  function token(block, name) {
+    return new RegExp(name + "\\s*:\\s*(#[0-9a-fA-F]{6})").exec(block)[1];
+  }
+  function themeTokens(block) {
+    return {
+      primary: token(block, "--primary"),
+      card: token(block, "--card"),
+      cardWarm: token(block, "--card-warm"),
+      paper: token(block, "--paper"),
+      accentSoft: token(block, "--accent-soft"),
+      ink: token(block, "--ink"),
+      danger: token(block, "--danger")
+    };
+  }
+  const light = themeTokens(rootBlock);
+  const dark = themeTokens(darkBlock);
+
+  ok(/html\[data-theme="dark"\]\s*button:not\(\.primary-button\)\s*\{/.test(css), "the dark button background rule excludes primary buttons");
+  greaterEqual(contrastRatio("#101713", dark.primary), 7, "dark primary button text clears 7:1 on the dark accent background");
+
+  ok(/\.inspector-detail\s*\{\s*color:\s*var\(--ink\);/.test(css), "inspector detail text uses the ink token");
+  greaterEqual(contrastRatio(light.ink, light.accentSoft), 4.5, "light inspector detail clears 4.5:1 on the accent-soft surface");
+  greaterEqual(contrastRatio(dark.ink, dark.accentSoft), 4.5, "dark inspector detail clears 4.5:1 on the accent-soft surface");
+
+  const brandMatch = /html\[data-theme="dark"\]\s*\.brand-mark\s*\{([\s\S]*?)\}/.exec(css);
+  ok(brandMatch, "the dark brand mark override exists");
+  const brandColors = brandMatch[1].match(/#[0-9A-Fa-f]{6}/g) || [];
+  ok(brandColors.length >= 2, "the dark brand gradient pins explicit dark colors");
+  brandColors.forEach(function checkBrandColor(color) {
+    greaterEqual(contrastRatio("#FFFFFF", color), 4.5, "white brand text clears 4.5:1 on " + color);
+  });
+
+  ok(/\.danger-button\s*\{[\s\S]*?border-color:\s*var\(--danger\);/.test(css), "the danger border uses the theme danger token");
+  [
+    { name: "light", tokens: light },
+    { name: "dark", tokens: dark }
+  ].forEach(function checkTheme(theme) {
+    [theme.tokens.card, theme.tokens.cardWarm, theme.tokens.paper].forEach(function checkSurface(surface) {
+      greaterEqual(contrastRatio(theme.tokens.danger, surface), 3.2, theme.name + " danger border clears 3.2:1 on " + surface);
+    });
+  });
+});
+
+test("v10 regression: small screens raise interactive controls to 44px touch targets", function () {
+  const css = readFileSync(path.join(projectRoot, "styles.css"), "utf8");
+  const start = css.indexOf("/* Touch targets:");
+  const end = css.indexOf("@media print");
+  ok(start >= 0 && end > start, "the touch-target media blocks exist");
+  const mobile = css.slice(start, end);
+  ok(/@media \(max-width: 780px\)[\s\S]*?button\s*\{[\s\S]*?min-height:\s*44px;/.test(mobile), "buttons keep a 44px minimum height on small screens");
+  ok(/select,\s*\n?\s*input\[type="text"\][\s\S]*?min-height:\s*44px;/.test(mobile), "inputs and selects keep a 44px minimum height");
+  ok(/input\[type="range"\]\s*\{[\s\S]*?height:\s*44px;/.test(mobile), "range sliders get a 44px touch height");
+  ok(/\.editor-details > summary\s*\{[\s\S]*?min-height:\s*44px;/.test(mobile), "summary disclosures keep a 44px minimum height");
+  ok(/\.utc-toggle\s*\{[\s\S]*?min-height:\s*44px;/.test(mobile), "the UTC checkbox row keeps a 44px tap height");
+  ok(/\.utc-toggle input\[type="checkbox"\]\s*\{[\s\S]*?width:\s*24px;[\s\S]*?height:\s*24px;/.test(mobile), "the UTC checkbox keeps a 24px visual box");
+  ok(/@media \(max-width: 560px\)[\s\S]*?grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\);/.test(mobile), "phone widths use two control columns so the first metric card stays above the fold");
+});
+
+test("v10 regression: index.html sets the theme before the stylesheet paints", function () {
+  const html = readFileSync(path.join(projectRoot, "index.html"), "utf8");
+  const scriptStart = html.indexOf("prefers-color-scheme");
+  const stylesheet = html.indexOf("<link rel=\"stylesheet\"");
+  ok(scriptStart >= 0 && stylesheet > scriptStart, "the anti-flash theme script runs before the stylesheet link");
+  ok(html.includes("exambridge.workspace.v1"), "the anti-flash script reads the saved workspace key");
+  ok(html.includes("data-theme"), "the html element carries a default theme attribute");
 });
 
 after(function printAssertionCount() {
