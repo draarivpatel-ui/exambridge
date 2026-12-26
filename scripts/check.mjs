@@ -47,13 +47,18 @@ const forbiddenDashes = [
   Buffer.from([0xE2, 0x80, 0x94])
 ];
 
+// Documentation files may reference external URLs; runtime code must stay fully offline.
+const docFiles = new Set(["README.md"]);
+
 for (const file of files) {
   const buffer = readFileSync(file);
   totalBytes += buffer.length;
   const lower = Buffer.from(buffer.toString("latin1").toLowerCase(), "latin1");
-  for (const scheme of forbiddenSchemes) {
-    if (lower.includes(scheme)) {
-      errors.push(relative(file) + " contains an external scheme string");
+  if (!docFiles.has(relative(file))) {
+    for (const scheme of forbiddenSchemes) {
+      if (lower.includes(scheme)) {
+        errors.push(relative(file) + " contains an external scheme string");
+      }
     }
   }
   for (const dash of forbiddenDashes) {

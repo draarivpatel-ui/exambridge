@@ -3641,6 +3641,7 @@
     const safeStartDate = validDateString(workspace.meta.startDate) ? workspace.meta.startDate : "1970-01-01";
     const startMillis = parseISODate(safeStartDate);
     const useUTC = Boolean(options && options.utc);
+    const utcOffsetForDate = options && typeof options.utcOffsetForDate === "function" ? options.utcOffsetForDate : null;
     // No METHOD property: METHOD:PUBLISH is an iTIP (RFC 5546) method that requires ORGANIZER.
     const lines = [
       "BEGIN:VCALENDAR",
@@ -3653,9 +3654,29 @@
     const localOffsetMinutes = finiteNumber(workspace.meta.utcOffsetMinutes) ? workspace.meta.utcOffsetMinutes : 0;
     const planHash = stableHash(canonicalJSONStringify(workspace) + "|" + String(scheduleResult.strategy || ""));
 
+    function offsetForTimestamp(day, minute) {
+      if (!useUTC) {
+        return 0;
+      }
+      if (utcOffsetForDate) {
+        // Resolve the offset against the event's own local wall-clock date so plans that
+        // span a DST transition shift each event by the offset in force on that date.
+        const wallClock = new Date(startMillis + day * DAY_MINUTES * 60000 + minute * 60000);
+        const resolved = utcOffsetForDate(
+          wallClock.getUTCFullYear(),
+          wallClock.getUTCMonth() + 1,
+          wallClock.getUTCDate(),
+          wallClock.getUTCHours(),
+          wallClock.getUTCMinutes()
+        );
+        return finiteNumber(resolved) ? resolved : localOffsetMinutes;
+      }
+      return localOffsetMinutes;
+    }
+
     function timestamp(day, minute) {
       const base = new Date(startMillis + day * DAY_MINUTES * 60000);
-      const value = formatLocalDateTime(base, minute - (useUTC ? localOffsetMinutes : 0));
+      const value = formatLocalDateTime(base, minute - offsetForTimestamp(day, minute));
       return useUTC ? value + "Z" : value;
     }
 

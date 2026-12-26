@@ -48,7 +48,7 @@
     saveState: document.getElementById("save-state"),
     validationPanel: document.getElementById("validation-panel"),
     storageWarning: document.getElementById("storage-warning"),
-    heroProof: document.getElementById("hero-proof"),
+    heroTitle: document.getElementById("hero-title"),
     cramStrategyButton: document.getElementById("cram-strategy-button"),
     metricRecall: document.getElementById("metric-recall"),
     metricWorst: document.getElementById("metric-worst"),
@@ -439,7 +439,7 @@
 
   function renderHero() {
     if (!comparison) {
-      elements.heroProof.textContent = "Fix the highlighted entries to rebuild your plan.";
+      elements.heroTitle.textContent = "Fix the highlighted entries to rebuild your plan.";
       return;
     }
     const spaced = comparison.spaced.metrics;
@@ -447,13 +447,13 @@
     const pair = percentPair(spaced.worstTopicRecallPercent, equal.worstTopicRecallPercent);
     const highlight = "<strong>" + pair[0] + " vs " + pair[1] + "</strong>";
     if (spaced.totalMinutes === equal.totalMinutes) {
-      elements.heroProof.innerHTML = "Same study time: weakest topic " + highlight + " compared to splitting time evenly.";
+      elements.heroTitle.innerHTML = "Weakest topic " + highlight + " on the same study time as an equal split.";
     } else if (spaced.totalMinutes < equal.totalMinutes) {
-      elements.heroProof.innerHTML = "Weakest topic " + highlight + " compared to splitting time evenly, with " +
-        (equal.totalMinutes - spaced.totalMinutes) + " fewer study minutes.";
+      elements.heroTitle.innerHTML = "Weakest topic " + highlight + " with " +
+        (equal.totalMinutes - spaced.totalMinutes) + " fewer minutes than an equal split.";
     } else {
-      elements.heroProof.innerHTML = "Weakest topic " + highlight + " compared to splitting time evenly, using " +
-        spaced.totalMinutes + " vs " + equal.totalMinutes + " study minutes.";
+      elements.heroTitle.innerHTML = "Weakest topic " + highlight + " using " +
+        spaced.totalMinutes + " vs " + equal.totalMinutes + " minutes against an equal split.";
     }
   }
 
@@ -2416,7 +2416,15 @@
         if (utc) {
           syncUtcOffsetMinutes();
         }
-        downloadText("exambridge-study-plan.ics", engine.exportScheduleICS(activeResult, { utc: utc }), "text/calendar;charset=utf-8");
+        const icsOptions = { utc: utc };
+        if (utc) {
+          // Resolve the UTC offset per event date so a plan spanning a DST transition
+          // exports each block with the offset in force on that block's own date.
+          icsOptions.utcOffsetForDate = function resolveUtcOffset(year, month, day, hour, minute) {
+            return -(new Date(year, month - 1, day, hour, minute).getTimezoneOffset());
+          };
+        }
+        downloadText("exambridge-study-plan.ics", engine.exportScheduleICS(activeResult, icsOptions), "text/calendar;charset=utf-8");
       }
     });
     elements.downloadMarkdownButton.addEventListener("click", function onMarkdown() {

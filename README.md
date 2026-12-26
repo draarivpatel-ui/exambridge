@@ -1,5 +1,9 @@
 # ExamBridge
 
+- Live Demo: https://aariv.xyz/exambridge/
+- Public Repo: https://github.com/draarivpatel-ui/exambridge
+- Demo Video: https://youtu.be/vRwnufrRVAE
+
 ExamBridge is an original, offline-first finals-week planner built for Cosmo Hacks 2026 and the Tech for Student and Community Life theme. It combines three student-centered tools in one warm campus notebook interface:
 
 - an exact-constraint study schedule optimizer for finals week
@@ -25,7 +29,7 @@ npm run check
 npm test
 ```
 
-The check script verifies JavaScript syntax, the empty dependency objects, offline asset paths, PNG signatures, absence of external scheme strings, and absence of UTF-8 en or em dash bytes. The test suite uses the built-in Node test runner and prints its exact assertion count.
+The check script verifies JavaScript syntax, the empty dependency objects, offline asset paths, PNG signatures, absence of external scheme strings in runtime code (documentation files may reference project URLs), and absence of UTF-8 en or em dash bytes. The test suite uses the built-in Node test runner and prints its exact assertion count.
 
 Useful regeneration command:
 

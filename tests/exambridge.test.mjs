@@ -912,7 +912,7 @@ test("Sol review: full-width CSV formula prefixes and Markdown brackets are neut
 test("Sol review: service worker only deletes its own older caches", async function () {
   const swCode = readFileSync(path.join(projectRoot, "sw.js"), "utf8");
   const currentName = /CACHE_PREFIX\s*=\s*"([^"]+)"/.exec(swCode)[1] + /CACHE_NAME\s*=\s*CACHE_PREFIX\s*\+\s*"([^"]+)"/.exec(swCode)[1];
-  equal(currentName, "exambridge-cache-v7", "core asset changes ship in a bumped service-worker cache");
+  equal(currentName, "exambridge-cache-v8", "core asset changes ship in a bumped service-worker cache");
   const listeners = {};
   const deleted = [];
   const fakeCaches = {
@@ -1963,8 +1963,10 @@ test("Audit regression: the UTC times checkbox drives the ICS export", function 
   const html = readFileSync(path.join(projectRoot, "index.html"), "utf8");
   equal(html.split("id=\"utc-times-toggle\"").length - 1, 1, "index.html has exactly one UTC times checkbox");
   ok(/getElementById\("utc-times-toggle"\)/.test(appCode), "app.js looks up the UTC times checkbox");
-  ok(/exportScheduleICS\(activeResult,\s*\{\s*utc:\s*utc\s*\}\)/.test(appCode), "the ICS export passes the checkbox state through as the utc option");
+  ok(/exportScheduleICS\(activeResult,\s*icsOptions\)/.test(appCode), "the ICS export passes the options object through");
+  ok(/utcOffsetForDate/.test(appCode), "app.js provides a per-date UTC offset resolver for DST correctness");
   ok(appCode.includes("-(new Date().getTimezoneOffset())"), "the workspace UTC offset syncs from the browser offset");
+  ok(appCode.includes("new Date(year, month - 1, day, hour, minute).getTimezoneOffset()"), "the per-date resolver reads the browser offset for each event date");
 
   const app = bootApp(null);
   const toggle = app.element("utc-times-toggle");
@@ -2007,6 +2009,138 @@ test("Audit regression: UTC ICS export shifts local stamps by the workspace offs
     const localStamp = localLines[index].slice("DTSTART:".length);
     const utcStamp = line.slice("DTSTART:".length, -1);
     equal(stampMillis(utcStamp) - stampMillis(localStamp), -60 * 60000, "the UTC stamp is the local stamp shifted back by the +60 offset");
+  });
+});
+
+test("DST regression: per-date UTC offset resolver handles spring-forward transition", function () {
+  // US DST 2026: spring forward on March 8 at 2:00 AM local.
+  // EST (UTC-5) before, EDT (UTC-4) after. Offset convention: -(getTimezoneOffset()).
+  function usSpringForwardOffset(year, month, day, hour, minute) {
+    if (month < 3) return -300;
+    if (month > 3) return -240;
+    if (day < 8) return -300;
+    if (day > 8) return -240;
+    return hour >= 2 ? -240 : -300;
+  }
+  // Plan spans March 7 (pre-DST, EST) through March 11 (post-DST, EDT).
+  const workspace = singleTopicWorkspace({
+    startDate: "2026-03-07",
+    examDay: 4,
+    examHour: 12,
+    availability: [
+      { day: 0, maxMinutes: 120, windows: [{ start: 9, end: 11 }] },
+      { day: 1, maxMinutes: 120, windows: [{ start: 9, end: 11 }] },
+      { day: 2, maxMinutes: 120, windows: [{ start: 9, end: 11 }] },
+      { day: 3, maxMinutes: 120, windows: [{ start: 9, end: 11 }] }
+    ]
+  });
+  workspace.meta.utcOffsetMinutes = -300;
+  const result = engine.scheduleWorkspace(workspace, "spaced_optimal");
+  greater(result.blocks.length, 0, "the fixture schedules study blocks across the DST boundary");
+  const ics = engine.exportScheduleICS(result, { utc: true, utcOffsetForDate: usSpringForwardOffset });
+  const dtstarts = ics.split("\r\n").filter(function pick(line) { return line.indexOf("DTSTART:") === 0; });
+  greater(dtstarts.length, 0, "the UTC export contains DTSTART lines");
+  // Group blocks by their plan day to verify pre-DST and post-DST offsets differ.
+  const dayOffsets = new Map();
+  result.blocks.forEach(function groupByDay(block, index) {
+    const stamp = dtstarts[index].slice("DTSTART:".length, -1);
+    const hour = Number(stamp.slice(9, 11));
+    const minute = Number(stamp.slice(11, 13));
+    const utcMinutes = hour * 60 + minute;
+    const localMinutes = block.startMin;
+    // offset = local - UTC (in minutes), matching the utcOffsetMinutes convention
+    const effectiveOffset = localMinutes - utcMinutes;
+    if (!dayOffsets.has(block.day)) {
+      dayOffsets.set(block.day, new Set());
+    }
+    dayOffsets.get(block.day).add(effectiveOffset);
+  });
+  // Day 0 is March 7 (EST, offset -300). Day 2 is March 9 (EDT, offset -240).
+  const preDSTOffsets = dayOffsets.get(0);
+  const postDSTOffsets = dayOffsets.get(2);
+  ok(preDSTOffsets && preDSTOffsets.size > 0, "day 0 (March 7, pre-DST) has exported blocks");
+  ok(postDSTOffsets && postDSTOffsets.size > 0, "day 2 (March 9, post-DST) has exported blocks");
+  preDSTOffsets.forEach(function checkPreDST(offset) {
+    equal(offset, -300, "pre-DST blocks on March 7 use the EST offset of -300 minutes");
+  });
+  postDSTOffsets.forEach(function checkPostDST(offset) {
+    equal(offset, -240, "post-DST blocks on March 9 use the EDT offset of -240 minutes");
+  });
+});
+
+test("DST regression: per-date UTC offset resolver handles fall-back transition", function () {
+  // US DST 2026: fall back on November 1 at 2:00 AM local.
+  // EDT (UTC-4) before, EST (UTC-5) after. Offset convention: -(getTimezoneOffset()).
+  function usFallBackOffset(year, month, day, hour, minute) {
+    if (month < 11) return -240;
+    if (month > 11) return -300;
+    if (day < 1) return -240;
+    if (day > 1) return -300;
+    return hour >= 2 ? -300 : -240;
+  }
+  // Plan spans October 31 (pre-DST, EDT) through November 3 (post-DST, EST).
+  const workspace = singleTopicWorkspace({
+    startDate: "2026-10-31",
+    examDay: 4,
+    examHour: 12,
+    availability: [
+      { day: 0, maxMinutes: 120, windows: [{ start: 9, end: 11 }] },
+      { day: 1, maxMinutes: 120, windows: [{ start: 9, end: 11 }] },
+      { day: 2, maxMinutes: 120, windows: [{ start: 9, end: 11 }] },
+      { day: 3, maxMinutes: 120, windows: [{ start: 9, end: 11 }] }
+    ]
+  });
+  workspace.meta.utcOffsetMinutes = -240;
+  const result = engine.scheduleWorkspace(workspace, "spaced_optimal");
+  greater(result.blocks.length, 0, "the fixture schedules study blocks across the DST boundary");
+  const ics = engine.exportScheduleICS(result, { utc: true, utcOffsetForDate: usFallBackOffset });
+  const dtstarts = ics.split("\r\n").filter(function pick(line) { return line.indexOf("DTSTART:") === 0; });
+  greater(dtstarts.length, 0, "the UTC export contains DTSTART lines");
+  const dayOffsets = new Map();
+  result.blocks.forEach(function groupByDay(block, index) {
+    const stamp = dtstarts[index].slice("DTSTART:".length, -1);
+    const hour = Number(stamp.slice(9, 11));
+    const minute = Number(stamp.slice(11, 13));
+    const utcMinutes = hour * 60 + minute;
+    const localMinutes = block.startMin;
+    const effectiveOffset = localMinutes - utcMinutes;
+    if (!dayOffsets.has(block.day)) {
+      dayOffsets.set(block.day, new Set());
+    }
+    dayOffsets.get(block.day).add(effectiveOffset);
+  });
+  // Day 0 is October 31 (EDT, offset -240). Day 2 is November 2 (EST, offset -300).
+  const preDSTOffsets = dayOffsets.get(0);
+  const postDSTOffsets = dayOffsets.get(2);
+  ok(preDSTOffsets && preDSTOffsets.size > 0, "day 0 (Oct 31, pre-DST) has exported blocks");
+  ok(postDSTOffsets && postDSTOffsets.size > 0, "day 2 (Nov 2, post-DST) has exported blocks");
+  preDSTOffsets.forEach(function checkPreDST(offset) {
+    equal(offset, -240, "pre-DST blocks on Oct 31 use the EDT offset of -240 minutes");
+  });
+  postDSTOffsets.forEach(function checkPostDST(offset) {
+    equal(offset, -300, "post-DST blocks on Nov 2 use the EST offset of -300 minutes");
+  });
+});
+
+test("DST regression: numeric utcOffsetMinutes still works without a resolver (backwards compatibility)", function () {
+  const workspace = singleTopicWorkspace({ startDate: "2026-03-07" });
+  workspace.meta.utcOffsetMinutes = -300;
+  const result = engine.scheduleWorkspace(workspace, "spaced_optimal");
+  greater(result.blocks.length, 0, "the fixture schedules at least one study block");
+  // Without a resolver, every event uses the single numeric offset.
+  const ics = engine.exportScheduleICS(result, { utc: true });
+  const dtstarts = ics.split("\r\n").filter(function pick(line) { return line.indexOf("DTSTART:") === 0; });
+  const localIcs = engine.exportScheduleICS(result, { utc: false });
+  const localStarts = localIcs.split("\r\n").filter(function pick(line) { return line.indexOf("DTSTART:") === 0; });
+  equal(dtstarts.length, localStarts.length, "both exports emit the same number of DTSTART lines");
+  dtstarts.forEach(function checkUniformOffset(line, index) {
+    const utcStamp = line.slice("DTSTART:".length, -1);
+    const localStamp = localStarts[index].slice("DTSTART:".length);
+    const utcMillis = Date.UTC(Number(utcStamp.slice(0, 4)), Number(utcStamp.slice(4, 6)) - 1, Number(utcStamp.slice(6, 8)),
+      Number(utcStamp.slice(9, 11)), Number(utcStamp.slice(11, 13)), Number(utcStamp.slice(13, 15)));
+    const localMillis = Date.UTC(Number(localStamp.slice(0, 4)), Number(localStamp.slice(4, 6)) - 1, Number(localStamp.slice(6, 8)),
+      Number(localStamp.slice(9, 11)), Number(localStamp.slice(11, 13)), Number(localStamp.slice(13, 15)));
+    equal(localMillis - utcMillis, -300 * 60000, "every event uses the single numeric offset of -300 minutes");
   });
 });
 
