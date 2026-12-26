@@ -4,7 +4,7 @@
   --card: #FFFFFF;
   --card-warm: #FFFDF8;
   --border: #E5DDD0;
-  --border-strong: #CDBFA9;
+  --border-strong: #857763;
   --primary: #1E3A2F;
   --primary-soft: #DCE8DF;
   --accent: #B64E2A;
@@ -30,7 +30,7 @@ html[data-theme="dark"] {
   --card: #1B241F;
   --card-warm: #202A24;
   --border: #35443B;
-  --border-strong: #4B5B50;
+  --border-strong: #738579;
   --primary: #A8CDB4;
   --primary-soft: #26382E;
   --accent: #E28A62;
@@ -1037,6 +1037,12 @@ html[data-theme="dark"] .done-toggle[aria-pressed="true"] {
 
   .hero-strip {
     padding-left: 1.15rem;
+    margin-bottom: 0.65rem;
+  }
+
+  .control-sheet {
+    padding: 0.9rem;
+    margin-bottom: 0.65rem;
   }
 
   .inline-form-grid {

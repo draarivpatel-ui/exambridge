@@ -912,7 +912,7 @@ test("Sol review: full-width CSV formula prefixes and Markdown brackets are neut
 test("Sol review: service worker only deletes its own older caches", async function () {
   const swCode = readFileSync(path.join(projectRoot, "sw.js"), "utf8");
   const currentName = /CACHE_PREFIX\s*=\s*"([^"]+)"/.exec(swCode)[1] + /CACHE_NAME\s*=\s*CACHE_PREFIX\s*\+\s*"([^"]+)"/.exec(swCode)[1];
-  equal(currentName, "exambridge-cache-v8", "core asset changes ship in a bumped service-worker cache");
+  equal(currentName, "exambridge-cache-v9", "core asset changes ship in a bumped service-worker cache");
   const listeners = {};
   const deleted = [];
   const fakeCaches = {
@@ -2141,6 +2141,37 @@ test("DST regression: numeric utcOffsetMinutes still works without a resolver (b
     const localMillis = Date.UTC(Number(localStamp.slice(0, 4)), Number(localStamp.slice(4, 6)) - 1, Number(localStamp.slice(6, 8)),
       Number(localStamp.slice(9, 11)), Number(localStamp.slice(11, 13)), Number(localStamp.slice(13, 15)));
     equal(localMillis - utcMillis, -300 * 60000, "every event uses the single numeric offset of -300 minutes");
+  });
+});
+
+test("WCAG 2.1 SC 1.4.11: --border-strong holds at least 3:1 contrast against all surfaces in light and dark themes", function () {
+  const css = readFileSync(path.join(projectRoot, "styles.css"), "utf8");
+  const rootBlock = /:root\s*\{([\s\S]*?)\}/.exec(css)[1];
+  const darkBlock = /html\[data-theme="dark"\]\s*\{([\s\S]*?)\}/.exec(css)[1];
+  function token(block, name) {
+    return new RegExp(name + "\\s*:\\s*(#[0-9a-fA-F]{6})").exec(block)[1];
+  }
+  function lum(hex) {
+    const rgb = [0, 2, 4].map(function (i) {
+      const c = parseInt(hex.slice(1 + i, 3 + i), 16) / 255;
+      return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+  }
+  function ratio(a, b) {
+    const la = lum(a);
+    const lb = lum(b);
+    return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+  }
+  [
+    { name: "light", block: rootBlock },
+    { name: "dark", block: darkBlock }
+  ].forEach(function (theme) {
+    const border = token(theme.block, "--border-strong");
+    ["--paper", "--card", "--card-warm"].forEach(function (bgName) {
+      const bg = token(theme.block, bgName);
+      greater(ratio(border, bg), 3.0, theme.name + " --border-strong (" + border + ") vs " + bgName + " (" + bg + ") must exceed 3:1");
+    });
   });
 });
 

@@ -111,7 +111,7 @@ Weakest-topic recall for the spaced plan against an equal split of the same slot
 | Four-person study pod | 90.0% | 83.3% | 84.7% |
 | Sleep-first recovery | 87.2% | 83.4% | 85.1% |
 
-The optimizer maximizes weighted exam-day recall, not the weakest topic directly, so the weakest-topic lead is a measured result on these presets rather than a guarantee for every workspace. Every preset exam falls on a weekday, and no strategy places a study block during any exam. On every preset the spaced plan's last block ends no later than the equal split's or the cram baseline's. The four-person study pod agrees to stop by 21:15 each night, and its spaced plan ends by 20:45 while using no more study minutes than the equal split. The student athlete keeps lights out by 21:30 before early practice.
+The optimizer maximizes weighted exam-day recall, not the weakest topic directly, so the weakest-topic lead is a measured result on these presets rather than a guarantee for every workspace. Every preset exam falls on a weekday, and no strategy places a study block during any exam. On every preset the spaced plan's last block ends no later than the equal split's or the cram baseline's. The four-person study pod agrees to stop by 21:15 each night, and its spaced plan ends by 20:45 while using no more study minutes than the equal split. The student athlete's last study block ends by 21:30, inside the 21:45 sleep guard before early practice.
 
 ## Exports and offline behavior
 
