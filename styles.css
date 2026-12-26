@@ -334,6 +334,11 @@ input[type="number"],
 input[type="date"],
 input[type="time"] {
   width: 100%;
+  /* min-width: 0 lets date inputs and selects shrink below their UA intrinsic
+     minimum inside narrow grid tracks, which otherwise force horizontal page
+     overflow on phone viewports. max-width: 100% keeps them inside the track. */
+  min-width: 0;
+  max-width: 100%;
   border: 1px solid var(--border-strong);
   border-radius: 11px;
   color: var(--ink);
@@ -343,6 +348,8 @@ input[type="time"] {
 
 input[type="range"] {
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   accent-color: var(--accent);
 }
 

@@ -916,7 +916,7 @@ test("Sol review: full-width CSV formula prefixes and Markdown brackets are neut
 test("Sol review: service worker only deletes its own older caches", async function () {
   const swCode = readFileSync(path.join(projectRoot, "sw.js"), "utf8");
   const currentName = /CACHE_PREFIX\s*=\s*"([^"]+)"/.exec(swCode)[1] + /CACHE_NAME\s*=\s*CACHE_PREFIX\s*\+\s*"([^"]+)"/.exec(swCode)[1];
-  equal(currentName, "exambridge-cache-v11", "core asset changes ship in a bumped service-worker cache");
+  equal(currentName, "exambridge-cache-v12", "core asset changes ship in a bumped service-worker cache");
   const listeners = {};
   const deleted = [];
   const fakeCaches = {
@@ -2467,6 +2467,72 @@ test("v11 regression: dark active strategy buttons win the cascade and clear the
   greaterEqual(contrastRatio(lightLabel, lightFill), 7, "the light active strategy label clears 7:1 on its fill");
   greaterEqual(contrastRatio(lightFill, light.paper), 3, "the light active fill clears 3:1 on the light page");
   greaterEqual(contrastRatio(lightFill, light.card), 3, "the light active fill clears 3:1 on light cards");
+});
+
+test("v12 regression: form controls shrink below their intrinsic minimum on narrow screens", function () {
+  const css = readFileSync(path.join(projectRoot, "styles.css"), "utf8");
+  function ruleBody(pattern, label) {
+    const match = pattern.exec(css);
+    ok(Boolean(match), "styles.css keeps the " + label + " rule");
+    // Strip comments so a mention inside a comment never satisfies a declaration check.
+    return match ? match[1].replace(/\/\*[\s\S]*?\*\//g, "") : "";
+  }
+  const formControls = ruleBody(/input\[type="time"\]\s*\{([\s\S]*?)\}/, "shared form-control");
+  ok(/width:\s*100%;/.test(formControls), "form controls still fill their track");
+  ok(/min-width:\s*0;/.test(formControls), "form controls carry min-width: 0 so date inputs and selects shrink inside narrow grid tracks");
+  ok(/max-width:\s*100%;/.test(formControls), "form controls carry max-width: 100% so they stay inside their track");
+  const range = ruleBody(/input\[type="range"\]\s*\{([^}]*width:\s*100%;[^}]*)\}/, "base range");
+  ok(/min-width:\s*0;/.test(range), "range inputs carry min-width: 0");
+  ok(/max-width:\s*100%;/.test(range), "range inputs carry max-width: 100%");
+  const phoneStart = css.indexOf("@media (max-width: 560px)");
+  ok(phoneStart >= 0, "the phone breakpoint exists");
+  const phone = css.slice(phoneStart);
+  ok(/\.control-grid\s*\{[\s\S]*?grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\);/.test(phone), "phone control columns use minmax(0, 1fr) so tracks can shrink to zero");
+});
+
+test("v12 regression: canvas logical width tracks a narrow viewport instead of locking to a hard minimum", function () {
+  [320, 360, 390, 430].forEach(function checkWidth(width) {
+    const app = bootApp(null, { clientWidth: width });
+    ["timeline-canvas", "curve-canvas", "pod-canvas"].forEach(function checkCanvas(id) {
+      const logical = Number(app.element(id).dataset.logicalWidth);
+      ok(logical > 0, id + " sets a logical width at " + width + "px");
+      ok(logical <= width, id + " logical width never exceeds the " + width + "px viewport");
+      equal(logical, width, id + " logical width tracks the " + width + "px viewport exactly");
+    });
+  });
+  const narrow = bootApp(null, { clientWidth: 320 });
+  less(Number(narrow.element("timeline-canvas").dataset.logicalWidth), 360, "a 320px viewport keeps the canvas logical width under 360, far below the old 434px lock");
+});
+
+test("v12 regression: the hero strip and the metric cards report the same percentages at the same precision", function () {
+  const app = bootApp(null);
+  const hero = app.element("hero-title").innerHTML;
+  const pair = /<strong>([\d.]+%) vs ([\d.]+%)<\/strong>/.exec(hero);
+  ok(Boolean(pair), "the hero highlights a percent pair");
+  ok(/\d+\.\d%$/.test(pair[1]), "the hero spaced value uses one decimal like the metric cards");
+  ok(/\d+\.\d%$/.test(pair[2]), "the hero equal-split value uses one decimal like the metric cards");
+  equal(pair[1], app.element("metric-worst").textContent, "the hero spaced value equals the weakest-topic metric card");
+  const sub = /([\d.]+%)/.exec(app.element("metric-worst-sub").textContent);
+  ok(Boolean(sub), "the weakest-topic sub names the reference strategy value");
+  equal(pair[2], sub[1], "the hero equal-split value equals the reference value in the metric card sub");
+});
+
+test("v12 regression: a zero-availability workspace says no study time instead of a raw decay percentage", function () {
+  const zero = singleTopicWorkspace({ availability: [{ day: 0, maxMinutes: 0, windows: [] }] });
+  const app = bootApp(JSON.stringify({ workspace: zero, strategy: "spaced_optimal" }));
+  equal(app.element("storage-warning").hidden, true, "a zero-availability workspace boots as a valid plan");
+  const hero = app.element("hero-title").textContent;
+  ok(hero.includes("No study time"), "the hero states that no study time is available");
+  ok(hero.indexOf("%") === -1, "the hero shows no misleading recall percentage");
+  equal(app.element("metric-minutes").textContent, "0 min", "the study time card reads 0 min");
+  equal(app.element("metric-recall").textContent, "No study time", "the exam recall card says no study time");
+  equal(app.element("metric-worst").textContent, "No study time", "the weakest topic card says no study time");
+  ok(app.element("metric-worst-sub").textContent.includes("free windows"), "the weakest topic sub points at free windows");
+  ok(app.element("metric-fairness").innerHTML.includes("No study time"), "the daily balance card says no study time instead of a vacuous 100%");
+  // The engine math is untouched: zero blocks, zero minutes, raw decay preserved.
+  const comparison = engine.compareStrategies(engine.normalizeWorkspace(zero));
+  equal(comparison.spaced.blocks.length, 0, "the engine still schedules zero blocks");
+  equal(comparison.spaced.metrics.totalMinutes, 0, "the engine still reports zero total minutes");
 });
 
 after(function printAssertionCount() {

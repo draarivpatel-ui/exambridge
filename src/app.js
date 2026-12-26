@@ -155,10 +155,10 @@
     return engine.strategyLabel(strategy, state.workspace ? state.workspace.settings : null);
   }
 
-  // Whole percents read best in a headline; fall back to one decimal if rounding would tie.
+  // Match the metric cards exactly: one decimal everywhere, so the hero strip and the
+  // comparison caption never disagree with the cards about the same value.
   function percentPair(a, b) {
-    const digits = Math.round(a) === Math.round(b) && Math.abs(a - b) > 0.05 ? 1 : 0;
-    return [percent(a, digits), percent(b, digits)];
+    return [percent(a), percent(b)];
   }
 
   // Weekday from the plan's ISO date in UTC, so the label never depends on the device clock.
@@ -458,6 +458,12 @@
     }
     const spaced = comparison.spaced.metrics;
     const equal = comparison.equal.metrics;
+    if (spaced.totalMinutes === 0 && equal.totalMinutes === 0) {
+      // With zero schedulable minutes every strategy is empty, so a recall percentage
+      // would just be raw decay with no reviews. Say plainly that there is no study time.
+      elements.heroTitle.textContent = "No study time available. Add free windows or raise the daily cap to build a plan.";
+      return;
+    }
     const pair = percentPair(spaced.worstTopicRecallPercent, equal.worstTopicRecallPercent);
     const highlight = "<strong>" + pair[0] + " vs " + pair[1] + "</strong>";
     if (spaced.totalMinutes === equal.totalMinutes) {
@@ -494,6 +500,17 @@
       return;
     }
     const metrics = activeResult.metrics;
+    if (metrics.totalMinutes === 0) {
+      // Zero schedulable minutes means the recall figures are raw decay with no reviews
+      // and the balance index is a vacuous 100%. Report the honest state instead.
+      elements.metricRecall.textContent = "No study time";
+      elements.metricWorst.textContent = "No study time";
+      elements.metricWorstSub.textContent = "Add free windows to build a plan";
+      elements.metricMinutes.textContent = "0 min";
+      elements.metricFairness.innerHTML = inlineMetric("No study time", "");
+      elements.metricSleep.innerHTML = inlineMetric(sleepHours(metrics), sleepDetail(metrics));
+      return;
+    }
     elements.metricRecall.textContent = percent(metrics.examRecallPercent);
     elements.metricWorst.textContent = percent(metrics.worstTopicRecallPercent);
     const reference = state.strategy === "spaced_optimal" ? "equal_time" : "spaced_optimal";
