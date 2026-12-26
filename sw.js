@@ -42,35 +42,37 @@ self.addEventListener("fetch", function onFetch(event) {
   if (event.request.method !== "GET") {
     return;
   }
+  const cachePromise = caches.open(CACHE_NAME);
+  // Stale-while-revalidate: start the background refresh synchronously so
+  // event.waitUntil is always called during event dispatch, never inside an
+  // async .then() callback where real browsers throw InvalidStateError.
+  const refresh = fetch(event.request).then(function networkResponse(response) {
+    if (response && response.ok) {
+      const copy = response.clone();
+      return cachePromise.then(function store(cache) {
+        return cache.put(event.request, copy);
+      }).then(function donePut() {
+        return response;
+      });
+    }
+    return response;
+  });
+  event.waitUntil(refresh.then(function ignoreFresh() {
+    return undefined;
+  }, function keepStale() {
+    return undefined;
+  }));
   event.respondWith(
-    caches.open(CACHE_NAME).then(function ownCache(cache) {
+    cachePromise.then(function ownCache(cache) {
       // Only ever read from ExamBridge's own cache, never another app's cache on this origin.
       // ignoreSearch lets one cached copy serve any query-string variant of the same URL.
       return cache.match(event.request, { ignoreSearch: true }).then(function cachedMatch(cached) {
-        // Stale-while-revalidate: a cached copy is served at once while the network
-        // refreshes it in the background, so an update never stays frozen behind a
-        // cache-first entry until the next version bump.
-        const refresh = fetch(event.request).then(function networkResponse(response) {
-          if (response && response.ok) {
-            event.waitUntil(cache.put(event.request, response.clone()));
-          }
-          return response;
-        });
         if (cached) {
-          // Serve the cached copy now; the refresh above revalidates it in the
-          // background. A failed refresh (offline, for example) keeps the cached copy.
-          event.waitUntil(refresh.then(function ignoreFresh() {
-            return undefined;
-          }, function keepStale() {
-            return undefined;
-          }));
           return cached;
         }
         return refresh.catch(function offlineFallback() {
           if (event.request.mode === "navigate") {
-            return caches.open(CACHE_NAME).then(function ownFallback(fallbackCache) {
-              return fallbackCache.match("index.html");
-            });
+            return cache.match("index.html");
           }
           return Response.error();
         });

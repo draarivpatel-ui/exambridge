@@ -1075,17 +1075,21 @@ test("Sol review: service worker reads only its own cache for fetch and navigati
   }, { filename: "sw.js" });
   async function respond(request) {
     let response = null;
+    let dispatchDone = false;
     const background = [];
     listeners.fetch({
       request: Object.assign({ method: "GET", mode: "no-cors" }, request),
       respondWith(promise) { response = promise; },
-      waitUntil(promise) { background.push(promise); }
+      waitUntil(promise) {
+        if (dispatchDone) {
+          throw new Error("InvalidStateError: waitUntil called after synchronous fetch dispatch");
+        }
+        background.push(promise);
+      }
     });
+    dispatchDone = true;
     const result = await response;
-    // Let every background revalidate settle, including ones registered while settling.
-    for (let guard = 0; guard < 20 && background.length; guard += 1) {
-      await Promise.all(background.splice(0, background.length));
-    }
+    await Promise.all(background);
     return result;
   }
   equal(await respond({ url: "src/app.js" }), "own-app", "a cached asset is served from the ExamBridge cache at once");
