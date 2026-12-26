@@ -916,7 +916,7 @@ test("Sol review: full-width CSV formula prefixes and Markdown brackets are neut
 test("Sol review: service worker only deletes its own older caches", async function () {
   const swCode = readFileSync(path.join(projectRoot, "sw.js"), "utf8");
   const currentName = /CACHE_PREFIX\s*=\s*"([^"]+)"/.exec(swCode)[1] + /CACHE_NAME\s*=\s*CACHE_PREFIX\s*\+\s*"([^"]+)"/.exec(swCode)[1];
-  equal(currentName, "exambridge-cache-v10", "core asset changes ship in a bumped service-worker cache");
+  equal(currentName, "exambridge-cache-v11", "core asset changes ship in a bumped service-worker cache");
   const listeners = {};
   const deleted = [];
   const fakeCaches = {
@@ -1075,14 +1075,27 @@ test("Sol review: service worker reads only its own cache for fetch and navigati
   }, { filename: "sw.js" });
   async function respond(request) {
     let response = null;
-    listeners.fetch({ request: Object.assign({ method: "GET", mode: "no-cors" }, request), respondWith(promise) { response = promise; } });
-    return response;
+    const background = [];
+    listeners.fetch({
+      request: Object.assign({ method: "GET", mode: "no-cors" }, request),
+      respondWith(promise) { response = promise; },
+      waitUntil(promise) { background.push(promise); }
+    });
+    const result = await response;
+    // Let every background revalidate settle, including ones registered while settling.
+    for (let guard = 0; guard < 20 && background.length; guard += 1) {
+      await Promise.all(background.splice(0, background.length));
+    }
+    return result;
   }
-  equal(await respond({ url: "src/app.js" }), "own-app", "a cached asset comes from the ExamBridge cache");
-  equal(await respond({ url: "src/app.js?utm_source=audit" }), "own-app", "a query-string variant is served from the same cached copy");
+  equal(await respond({ url: "src/app.js" }), "own-app", "a cached asset is served from the ExamBridge cache at once");
+  equal(contents[currentName].get("src/app.js"), "stored:src/app.js", "a background revalidate refreshes the cached copy in place");
+  equal(await respond({ url: "src/app.js" }), "stored:src/app.js", "the next request serves the revalidated copy without a cache bump");
+  equal(await respond({ url: "src/app.js?utm_source=audit" }), "stored:src/app.js", "a query-string variant is served from the same cached copy");
   ok(matchCalls.some(function called(call) { return call.key === "src/app.js?utm_source=audit" && call.ignoreSearch; }), "the cache lookup passes ignoreSearch for request URLs");
   equal((await respond({ url: "shared.json" })).body, "network:shared.json", "an asset held only by another app's cache goes to the network");
   online = false;
+  equal(await respond({ url: "src/app.js" }), "stored:src/app.js", "an offline request still serves the cached copy while the revalidate fails silently");
   equal(await respond({ url: "missing-page", mode: "navigate" }), "own-index", "offline navigation falls back to the ExamBridge index");
   equal(await respond({ url: "missing.png" }), "network-error", "an offline miss never returns another app's response");
   equal(globalMatches, 0, "the origin-wide caches.match is never called");
@@ -2308,6 +2321,148 @@ test("v10 regression: index.html sets the theme before the stylesheet paints", f
   ok(scriptStart >= 0 && stylesheet > scriptStart, "the anti-flash theme script runs before the stylesheet link");
   ok(html.includes("exambridge.workspace.v1"), "the anti-flash script reads the saved workspace key");
   ok(html.includes("data-theme"), "the html element carries a default theme attribute");
+});
+
+test("v11 regression: dark active strategy buttons win the cascade and clear their contrast floors", function () {
+  const css = readFileSync(path.join(projectRoot, "styles.css"), "utf8");
+  const rootBlock = /:root\s*\{([\s\S]*?)\}/.exec(css)[1];
+  const darkBlock = /html\[data-theme="dark"\]\s*\{([\s\S]*?)\}/.exec(css)[1];
+  function token(block, name) {
+    const match = new RegExp("--" + name + "\\s*:\\s*(#[0-9A-Fa-f]{6})").exec(block);
+    return match ? match[1] : "";
+  }
+  const light = {
+    primary: token(rootBlock, "primary"),
+    paper: token(rootBlock, "paper"),
+    card: token(rootBlock, "card"),
+    cardWarm: token(rootBlock, "card-warm")
+  };
+  const dark = {
+    primary: token(darkBlock, "primary"),
+    paper: token(darkBlock, "paper"),
+    card: token(darkBlock, "card"),
+    cardWarm: token(darkBlock, "card-warm")
+  };
+
+  // Specificity for the selector forms this stylesheet uses: ids, classes,
+  // attribute selectors, pseudo-classes, :not() arguments, and element names.
+  function specificityOf(selector) {
+    const expanded = selector.replace(/:not\(([^()]+)\)/g, "$1");
+    const ids = (expanded.match(/#[\w-]+/g) || []).length;
+    const classes = (expanded.match(/\.[\w-]+/g) || []).length +
+      (expanded.match(/\[[^\]]+\]/g) || []).length +
+      (expanded.match(/:(?!:)[\w-]+/g) || []).length;
+    const bare = expanded.replace(/#[\w-]+|\.[\w-]+|\[[^\]]+\]|::?[\w-]+(\([^()]*\))?/g, " ");
+    const elements = (bare.match(/(^|[\s>+~])[a-zA-Z][\w-]*/g) || []).length;
+    return [ids, classes, elements];
+  }
+  function compareSpecificity(first, second) {
+    for (let index = 0; index < 3; index += 1) {
+      if (first[index] !== second[index]) {
+        return first[index] - second[index];
+      }
+    }
+    return 0;
+  }
+  function rule(selector, pattern) {
+    const match = pattern.exec(css);
+    ok(Boolean(match), "styles.css keeps the " + selector + " rule");
+    return {
+      selector: selector,
+      specificity: specificityOf(selector),
+      order: match ? match.index : -1,
+      body: match ? match[1] : ""
+    };
+  }
+  function declarationsOf(body) {
+    const map = {};
+    const pattern = /([a-zA-Z-]+)\s*:\s*([^;]+);/g;
+    let match = pattern.exec(body);
+    while (match) {
+      map[match[1]] = match[2].trim();
+      match = pattern.exec(body);
+    }
+    // The border shorthand also sets border-color; its last token is the color.
+    if (map.border) {
+      const parts = map.border.split(/\s+/);
+      map["border-color"] = parts[parts.length - 1];
+    }
+    return map;
+  }
+  function resolveToken(value, block) {
+    return value.replace(/var\(--([\w-]+)\)/g, function resolve(_, name) {
+      return token(block, name) || ("unresolved-" + name);
+    });
+  }
+  function winning(rules, property) {
+    let winner = null;
+    rules.forEach(function consider(candidate) {
+      const declarations = declarationsOf(candidate.body);
+      if (!(property in declarations)) {
+        return;
+      }
+      const rank = winner ? compareSpecificity(candidate.specificity, winner.candidate.specificity) : 1;
+      if (!winner || rank > 0 || (rank === 0 && candidate.order > winner.candidate.order)) {
+        winner = { candidate: candidate, value: declarations[property] };
+      }
+    });
+    return winner;
+  }
+
+  const baseButton = rule("button", /^button\s*\{([\s\S]*?)\}/m);
+  const hoverButton = rule("button:hover", /^button:hover\s*\{([\s\S]*?)\}/m);
+  const focusButton = rule("button:focus-visible", /^button:focus-visible[^{]*\{([\s\S]*?)\}/m);
+  const strategyButton = rule(".strategy-button", /^\.strategy-button\s*\{([\s\S]*?)\}/m);
+  const strategyActive = rule(".strategy-button.active", /^\.strategy-button\.active\s*\{([\s\S]*?)\}/m);
+  const darkButton = rule("html[data-theme=\"dark\"] button:not(.primary-button)", /html\[data-theme="dark"\]\s*button:not\(\.primary-button\)\s*\{([\s\S]*?)\}/);
+  const darkStrategyActive = rule("html[data-theme=\"dark\"] button.strategy-button.active", /html\[data-theme="dark"\]\s*button\.strategy-button\.active\s*\{([\s\S]*?)\}/);
+
+  deepEqual(darkStrategyActive.specificity, [0, 3, 2], "the dark active strategy rule carries specificity 0,3,2");
+  deepEqual(darkButton.specificity, [0, 2, 2], "the dark button background rule carries specificity 0,2,2");
+  deepEqual(strategyActive.specificity, [0, 2, 0], "the shared active strategy rule carries specificity 0,2,0");
+  ok(compareSpecificity(darkStrategyActive.specificity, darkButton.specificity) > 0, "the dark active strategy rule outranks the dark button background rule");
+  ok(compareSpecificity(darkStrategyActive.specificity, strategyActive.specificity) > 0, "the dark active strategy rule outranks the shared active rule");
+
+  const darkRules = [baseButton, strategyButton, strategyActive, darkButton, darkStrategyActive];
+  const darkBackground = winning(darkRules, "background");
+  equal(darkBackground.candidate.selector, darkStrategyActive.selector, "the dark active strategy rule wins the background cascade over the dark button rule");
+  const darkFill = resolveToken(darkBackground.value, darkBlock);
+  equal(darkFill, dark.primary, "the winning dark background resolves to the dark primary token");
+  const darkText = winning(darkRules, "color");
+  equal(darkText.candidate.selector, darkStrategyActive.selector, "the dark active strategy rule wins the text color cascade");
+  const darkLabel = resolveToken(darkText.value, darkBlock);
+  greaterEqual(contrastRatio(darkLabel, darkFill), 7, "the dark active strategy label clears 7:1 on its fill");
+  greaterEqual(contrastRatio(darkFill, dark.paper), 3, "the dark active fill clears 3:1 on the dark page");
+  greaterEqual(contrastRatio(darkFill, dark.card), 3, "the dark active fill clears 3:1 on dark cards");
+  greaterEqual(contrastRatio(darkFill, dark.cardWarm), 3, "the dark active fill clears 3:1 on dark warm cards");
+  const darkBorder = winning(darkRules, "border-color");
+  equal(darkBorder.candidate.selector, darkStrategyActive.selector, "the dark active strategy rule wins the border cascade");
+  greaterEqual(contrastRatio(resolveToken(darkBorder.value, darkBlock), dark.paper), 3, "the dark active border clears 3:1 on the dark page");
+
+  // Hover adds only a lift and an accent border; the active rule still wins every color.
+  ok(!("background" in declarationsOf(hoverButton.body)), "the hover rule never repaints the background");
+  ok(!("color" in declarationsOf(hoverButton.body)), "the hover rule never repaints the text color");
+  const hoverRules = darkRules.concat([hoverButton]);
+  equal(winning(hoverRules, "background").candidate.selector, darkStrategyActive.selector, "hover keeps the active fill");
+  equal(winning(hoverRules, "color").candidate.selector, darkStrategyActive.selector, "hover keeps the active label color");
+  const hoverBorder = winning(hoverRules, "border-color");
+  equal(hoverBorder.candidate.selector, darkStrategyActive.selector, "the active rule outranks the hover accent border");
+  greaterEqual(contrastRatio(resolveToken(hoverBorder.value, darkBlock), dark.paper), 3, "the hovered active border clears 3:1 on the dark page");
+
+  // Focus-visible only adds an outline, so the measured contrast carries over.
+  const focusDeclarations = declarationsOf(focusButton.body);
+  ok(!("background" in focusDeclarations) && !("color" in focusDeclarations) && !("border" in focusDeclarations) && !("border-color" in focusDeclarations), "the focus rule only adds an outline");
+
+  // Light mode keeps the shared active rule on top with white on the dark primary.
+  const lightRules = [baseButton, strategyButton, strategyActive];
+  const lightBackground = winning(lightRules, "background");
+  equal(lightBackground.candidate.selector, strategyActive.selector, "the shared active rule wins the light background cascade");
+  const lightFill = resolveToken(lightBackground.value, rootBlock);
+  equal(lightFill, light.primary, "the winning light background resolves to the light primary token");
+  const lightLabel = resolveToken(winning(lightRules, "color").value, rootBlock);
+  greaterEqual(contrastRatio(lightLabel, lightFill), 7, "the light active strategy label clears 7:1 on its fill");
+  greaterEqual(contrastRatio(lightFill, light.paper), 3, "the light active fill clears 3:1 on the light page");
+  greaterEqual(contrastRatio(lightFill, light.card), 3, "the light active fill clears 3:1 on light cards");
 });
 
 after(function printAssertionCount() {

@@ -401,8 +401,13 @@ input[type="range"] {
   border-color: var(--primary);
 }
 
-html[data-theme="dark"] .strategy-button.active {
+/* The dark button background rule near the top of this file (specificity 0,2,2)
+   outranks .strategy-button.active (0,2,0), so the dark active state needs an
+   element-qualified selector (0,3,2) to keep the primary fill behind its label. */
+html[data-theme="dark"] button.strategy-button.active {
   color: #101713;
+  background: var(--primary);
+  border-color: var(--primary);
 }
 
 .action-row {
