@@ -15,7 +15,7 @@ The project has zero runtime dependencies, zero development dependencies, and no
 ## Why ExamBridge stands out
 
 - Provably optimal on small instances. For workspaces with at most four topics and six candidate slots the optimizer exhaustively enumerates every assignment, and the test suite checks it against an independent brute-force oracle. On those instances the plan is the verified best, not a heuristic guess.
-- A heavy proof burden with zero dependencies. 143 tests and 3672 assertions run on the built-in Node test runner with zero runtime and zero development dependencies. Every export is verified byte by byte: RFC 4180 CSV with formula-injection neutralization, RFC 5545 calendar with byte-aware folding and DST-safe UTC, and escaping-safe Markdown.
+- A heavy proof burden with zero dependencies. 144 tests and 3679 assertions run on the built-in Node test runner with zero runtime and zero development dependencies. Every export is verified byte by byte: RFC 4180 CSV with formula-injection neutralization, RFC 5545 calendar with byte-aware folding and DST-safe UTC, and escaping-safe Markdown.
 - Spaced beats cram on every realistic scenario. Across all six curated presets the spaced plan lifts weakest-topic recall past both an equal split of the same slots and a last-minute cram baseline, with the cram gap ranging from 2.1 to 5.9 points (see the preset table below).
 - Offline first by construction. No network-required assets, no remote fonts or scripts, a stale-while-revalidate service worker, and local-only autosave.
 
@@ -36,13 +36,19 @@ npm run check
 npm test
 ```
 
-The check script verifies JavaScript syntax, the empty dependency objects, offline asset paths, PNG signatures, absence of external scheme strings in runtime code (documentation files may reference project URLs), and absence of UTF-8 en or em dash bytes. The test suite uses the built-in Node test runner: 143 tests and 3672 assertions, all passing, and it prints its exact assertion count.
+The check script verifies JavaScript syntax, the empty dependency objects, offline asset paths, PNG signatures, absence of external scheme strings in runtime code (documentation files may reference project URLs), and absence of UTF-8 en or em dash bytes. The test suite uses the built-in Node test runner: 144 tests and 3679 assertions, all passing, and it prints its exact assertion count.
 
 Useful regeneration command:
 
 ```sh
 npm run icons
 ```
+
+## What changed in v17
+
+- Fixed a visual clipping bug in the v16 Score Calibration SVG chart (Calibration Strip). The right-edge bias labels (`+10%`, `-30%`, `-40%`, and even `-100%` / `+100%`) could clip the `%` glyph roughly in half at the right edge of the SVG card. The Calibration Strip renderer in `src/app.js` now uses a `rightPad` of 60 (up from 24) inside the SVG viewBox, so every bias label sits strictly inside the viewBox width with a generous right gutter of at least 18px at any viewport width (320px, 390px, 1280px).
+- Added one regression test (144 total, 3679 assertions) that parses the `renderCalibrationStrip` layout constants from the shipped source and verifies the widest possible bias label (`-100%` at 9px bold) plus a minimum 18px right gutter always fits inside the SVG viewBox width.
+- Service worker cache bumped to `exambridge-cache-v17`.
 
 ## What changed in v16
 
@@ -171,7 +177,7 @@ ExamBridge includes:
 - RFC 5545 calendar export in floating local or UTC-marked forms with byte-aware line folding, content-hashed event UIDs, four-digit years, no iTIP `METHOD`, and exam-start marker events when a plan has no study blocks
 - a printable Markdown study brief that escapes table pipes, markup, and link brackets
 - a compact print stylesheet for a one-page paper brief
-- a web app manifest, service worker cache, and locally generated PNG icons; the service worker serves runtime assets stale-while-revalidate from `exambridge-cache-v16` (a cached copy answers at once while the network refreshes it in the background, so updates never freeze behind a cache-first entry) and only retires its own older `exambridge-cache-` caches
+- a web app manifest, service worker cache, and locally generated PNG icons; the service worker serves runtime assets stale-while-revalidate from `exambridge-cache-v17` (a cached copy answers at once while the network refreshes it in the background, so updates never freeze behind a cache-first entry) and only retires its own older `exambridge-cache-` caches
 - local autosave that only ever stores a workspace that passed validation, so an invalid draft never replaces the last good plan
 - a hand-written fixed-Huffman DEFLATE and CRC32 PNG encoder in the icon generator; no image library is used
 

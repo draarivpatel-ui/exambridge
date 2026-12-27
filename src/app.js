@@ -2985,7 +2985,9 @@
     const results = preview.scored.topicResults;
     const rowHeight = 36;
     const leftPad = 140;
-    const rightPad = 24;
+    // Right pad must fit the widest bias label ("-100%" at 9px bold, about 34px) plus the 6px
+    // gap after the plot and a generous right gutter, so no label ever clips at any viewport.
+    const rightPad = 60;
     const topPad = 36;
     const bottomPad = 30;
     const plotWidth = 480;

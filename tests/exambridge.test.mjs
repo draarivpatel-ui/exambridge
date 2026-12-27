@@ -917,7 +917,7 @@ test("Sol review: full-width CSV formula prefixes and Markdown brackets are neut
 test("Sol review: service worker only deletes its own older caches", async function () {
   const swCode = readFileSync(path.join(projectRoot, "sw.js"), "utf8");
   const currentName = /CACHE_PREFIX\s*=\s*"([^"]+)"/.exec(swCode)[1] + /CACHE_NAME\s*=\s*CACHE_PREFIX\s*\+\s*"([^"]+)"/.exec(swCode)[1];
-  equal(currentName, "exambridge-cache-v16", "core asset changes ship in a bumped service-worker cache");
+  equal(currentName, "exambridge-cache-v17", "core asset changes ship in a bumped service-worker cache");
   const listeners = {};
   const deleted = [];
   const fakeCaches = {
@@ -3461,10 +3461,10 @@ test("v15 regression: the check-in and heatmap HTML elements exist and are wired
   ok(/<button type="button" id="undo-missed-day-button"/.test(html), "undo is a real button");
 });
 
-test("v16 regression: the service worker cache is bumped to v16", function () {
+test("v17 regression: the service worker cache is bumped to v17", function () {
   const sw = readFileSync(path.join(projectRoot, "sw.js"), "utf8");
-  ok(/CACHE_PREFIX \+ "v16"/.test(sw), "sw.js cache name is exambridge-cache-v16");
-  ok(!/"v15"/.test(sw), "sw.js no longer references v15");
+  ok(/CACHE_PREFIX \+ "v17"/.test(sw), "sw.js cache name is exambridge-cache-v17");
+  ok(!/"v16"/.test(sw), "sw.js no longer references v16");
 });
 
 test("v15 regression: the check-in and heatmap styles keep narrow viewports and touch targets", function () {
@@ -4076,6 +4076,45 @@ test("v16 regression: zero unsafe innerHTML in the calibration strip renderer", 
   // The svgEl helper uses createElementNS.
   const svgElMatch = /function svgEl\([\s\S]*?\n  \}/.exec(appSource);
   ok(svgElMatch && svgElMatch[0].includes("createElementNS"), "svgEl uses createElementNS");
+});
+
+test("v17 regression: calibration strip bias labels never clip at the right edge", function () {
+  const appSource = readFileSync(path.join(projectRoot, "src", "app.js"), "utf8");
+  const stripMatch = /function renderCalibrationStrip\([\s\S]*?\n  \}/.exec(appSource);
+  ok(stripMatch, "renderCalibrationStrip body is extractable");
+  if (!stripMatch) {
+    return;
+  }
+  const body = stripMatch[0];
+  // Parse the layout constants from the function body.
+  const leftPadMatch = /const leftPad = (\d+);/.exec(body);
+  const rightPadMatch = /const rightPad = (\d+);/.exec(body);
+  const plotWidthMatch = /const plotWidth = (\d+);/.exec(body);
+  ok(leftPadMatch, "leftPad constant is present");
+  ok(rightPadMatch, "rightPad constant is present");
+  ok(plotWidthMatch, "plotWidth constant is present");
+  if (!leftPadMatch || !rightPadMatch || !plotWidthMatch) {
+    return;
+  }
+  const leftPad = Number(leftPadMatch[1]);
+  const rightPad = Number(rightPadMatch[1]);
+  const plotWidth = Number(plotWidthMatch[1]);
+  const width = leftPad + plotWidth + rightPad;
+  // The bias label sits at x = leftPad + plotWidth + 6 with text-anchor "start".
+  const biasLabelX = leftPad + plotWidth + 6;
+  // Worst-case label is "-100%" (5 chars) at 9px font-weight 700. A conservative per-char
+  // width of 7px at 9px bold gives 35px, well above any real rendered width.
+  const maxLabelWidth = 5 * 7;
+  const minRightGutter = 18;
+  // The label's right edge plus the minimum gutter must fit inside the viewBox width.
+  ok(biasLabelX + maxLabelWidth + minRightGutter <= width,
+    "widest bias label (-100%) plus " + minRightGutter + "px gutter fits inside viewBox width " + width +
+    " (label right edge at " + (biasLabelX + maxLabelWidth) + ")");
+  // The right pad alone must leave room for the label plus gutter after the 6px gap.
+  ok(rightPad - 6 >= maxLabelWidth + minRightGutter,
+    "rightPad " + rightPad + " minus 6px gap leaves >= " + (maxLabelWidth + minRightGutter) + "px for label plus gutter");
+  // Explicitly confirm the rightPad is at least 54 (6 gap + 35 label + 18 gutter = 59, rounded down for safety).
+  greaterEqual(rightPad, 54, "rightPad is at least 54px so even -100% never clips");
 });
 
 after(function printAssertionCount() {

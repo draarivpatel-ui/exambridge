@@ -1,5 +1,5 @@
 const CACHE_PREFIX = "exambridge-cache-";
-const CACHE_NAME = CACHE_PREFIX + "v16";
+const CACHE_NAME = CACHE_PREFIX + "v17";
 const CACHE_ASSETS = [
   "./",
   "index.html",
