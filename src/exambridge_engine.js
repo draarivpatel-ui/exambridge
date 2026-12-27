@@ -4763,6 +4763,576 @@
     };
   }
 
+  // === v16: Interactive Mastery Quick-Check & Live Forgetting-Curve Recalibrator ===
+  // "Prove Your Readiness". Students chronically overestimate or underestimate how well they
+  // know each exam topic. This module adds a compact deterministic calibration diagnostic:
+  // the student picks an active exam subject, completes a 3-question rapid concept check
+  // (built-in deterministic checks for default preset subjects, transparent self-rated quiz
+  // score fallback for custom exams), rates per-topic confidence, and the engine computes
+  // exact calibration bias (overconfident / calibrated / underconfident) plus a bounded,
+  // deterministic mastery adjustment clamped strictly to valid engine stability bounds.
+  // The real optimizer then runs on the adjusted workspace to preview exact before/after
+  // expected exam-day recall per exam and overall, and exact study-hours reallocation, while
+  // preserving sleep-guard and zero-clash invariants. Nothing here mutates the input
+  // workspace; applyCalibration returns a new normalized workspace the caller snapshots for
+  // bit-for-bit exact undo.
+
+  const CALIBRATION_BIAS_THRESHOLD = 0.10;
+  const CALIBRATION_SENSITIVITY = 0.6;
+  const CALIBRATION_MAX_SHIFT = 0.35;
+  const CALIBRATION_MAX_STABILITY = 120;
+  const CALIBRATION_CLASSIFICATIONS = Object.freeze(["overconfident", "calibrated", "underconfident"]);
+
+  // Built-in deterministic concept checks for default preset courses, keyed by course id.
+  // Each course has exactly three checks. Every check carries a prompt, four options, the
+  // correct answer index, and a difficulty weight. Verified recall is the weighted fraction
+  // of correct answers, so the score is fully determined by the student's answers.
+  function calCheck(prompt, options, answerIndex, weight) {
+    return Object.freeze({ prompt, options: Object.freeze(options), answerIndex, weight });
+  }
+
+  const CALIBRATION_CHECKS = Object.freeze({
+    // study_pod_four (default preset)
+    calc: Object.freeze([
+      calCheck("What is the derivative of x^2 with respect to x?", ["x", "2x", "x^2", "2"], 1, 1),
+      calCheck("What is the integral of 2x dx?", ["x^2 + C", "2x^2 + C", "x + C", "2 + C"], 0, 2),
+      calCheck("A function is continuous at a point when...", ["the limit exists and equals the function value", "the derivative equals zero", "the function is increasing", "the second derivative exists"], 0, 2)
+    ]),
+    bio: Object.freeze([
+      calCheck("Which organelle is the primary site of ATP production?", ["Nucleus", "Mitochondrion", "Ribosome", "Golgi apparatus"], 1, 1),
+      calCheck("In DNA, adenine always pairs with...", ["Guanine", "Cytosine", "Thymine", "Uracil"], 2, 2),
+      calCheck("Natural selection acts directly on...", ["Individual phenotypes", "Individual genotypes", "Whole populations", "Species"], 0, 2)
+    ]),
+    history: Object.freeze([
+      calCheck("A primary source is...", ["A textbook summary", "A firsthand account from the time period", "A modern documentary", "An encyclopedia entry"], 1, 1),
+      calCheck("Which event is widely credited with triggering World War I?", ["The Treaty of Versailles", "The assassination of Archduke Franz Ferdinand", "The Russian Revolution", "The invasion of Poland"], 1, 2),
+      calCheck("Comparing two historical eras requires...", ["Ignoring context", "Identifying continuities and changes", "Memorizing dates only", "Focusing on one country"], 1, 2)
+    ]),
+    cs: Object.freeze([
+      calCheck("What is the time complexity of binary search on a sorted array?", ["O(n)", "O(log n)", "O(n log n)", "O(1)"], 1, 1),
+      calCheck("A recursive function must have...", ["A loop", "A base case", "A global variable", "A return type of void"], 1, 2),
+      calCheck("A stack follows which ordering principle?", ["First in, first out", "Last in, first out", "Random access", "Priority order"], 1, 2)
+    ]),
+    // ap_finals_crunch
+    ap_calc: Object.freeze([
+      calCheck("L'Hopital's Rule applies when a limit has the form...", ["0/0 or infinity/infinity", "1/0", "0 times infinity always", "Any fraction"], 0, 1),
+      calCheck("The series sum of 1/n^2 from n=1 to infinity...", ["Diverges", "Converges", "Oscillates", "Is undefined"], 1, 2),
+      calCheck("In related rates problems, you differentiate with respect to...", ["x only", "Time", "The radius only", "Area only"], 1, 2)
+    ]),
+    ap_bio: Object.freeze([
+      calCheck("Enzymes speed up reactions by...", ["Raising activation energy", "Lowering activation energy", "Changing the products", "Being consumed"], 1, 1),
+      calCheck("The light-dependent reactions of photosynthesis occur in the...", ["Stroma", "Thylakoid membrane", "Cytoplasm", "Mitochondria"], 1, 2),
+      calCheck("Hardy-Weinberg equilibrium requires...", ["Small population size", "No mutation, migration, or selection", "Assortative mating", "High mutation rate"], 1, 2)
+    ]),
+    ap_us_history: Object.freeze([
+      calCheck("The Louisiana Purchase (1803) doubled the size of...", ["Spain", "The United States", "France", "Mexico"], 1, 1),
+      calCheck("Which amendment abolished slavery in the United States?", ["13th", "14th", "15th", "19th"], 0, 2),
+      calCheck("The New Deal was a response to...", ["World War I", "The Great Depression", "The Cold War", "The Oil Crisis"], 1, 2)
+    ]),
+    ap_lang: Object.freeze([
+      calCheck("The rhetorical triangle consists of...", ["Ethos, pathos, logos", "Past, present, future", "Intro, body, conclusion", "Fact, opinion, bias"], 0, 1),
+      calCheck("A straw man fallacy involves...", ["Attacking the person", "Misrepresenting the opponent's argument", "Using emotional appeals", "Citing false authorities"], 1, 2),
+      calCheck("A synthesis essay requires you to...", ["Write only from personal experience", "Combine multiple sources into an argument", "Summarize one source", "Avoid all citations"], 1, 2)
+    ]),
+    ap_chem: Object.freeze([
+      calCheck("A solution with pH 3 is...", ["Basic", "Neutral", "Acidic", "Buffered"], 2, 1),
+      calCheck("Le Chatelier's Principle predicts that a system at equilibrium...", ["Never changes", "Shifts to counteract a disturbance", "Always shifts right", "Stops reacting"], 1, 2),
+      calCheck("The oxidation state of oxygen in H2O is...", ["+1", "-2", "0", "+2"], 1, 2)
+    ]),
+    // stem_midterms
+    calc3: Object.freeze([
+      calCheck("A partial derivative measures change with respect to...", ["All variables at once", "One variable while holding others constant", "Time only", "Area only"], 1, 1),
+      calCheck("A double integral over a region computes...", ["Arc length", "Volume under a surface", "Curve direction", "A single point"], 1, 2),
+      calCheck("The gradient of a scalar field points in the direction of...", ["Steepest decrease", "Steepest increase", "No change", "The origin"], 1, 2)
+    ]),
+    ochem: Object.freeze([
+      calCheck("An SN2 reaction proceeds in...", ["Two steps with a carbocation", "One concerted step", "Three steps", "No steps"], 1, 1),
+      calCheck("IR spectroscopy identifies...", ["Molecular weight", "Functional groups", "Exact mass", "Optical rotation"], 1, 2),
+      calCheck("A stereocenter (chiral center) is a carbon with...", ["Two identical groups", "Four different groups", "A double bond", "No hydrogens"], 1, 2)
+    ]),
+    data_structures: Object.freeze([
+      calCheck("In-order traversal of a binary search tree visits nodes in...", ["Random order", "Sorted order", "Reverse sorted order", "Level order"], 1, 1),
+      calCheck("A hash table resolves collisions using...", ["Sorting", "Chaining or open addressing", "Recursion", "Binary search"], 1, 2),
+      calCheck("In a max-heap, every parent node is...", ["Smaller than its children", "Larger than or equal to its children", "Equal to its children", "A leaf"], 1, 2)
+    ]),
+    physics: Object.freeze([
+      calCheck("Newton's second law states F equals...", ["mv", "ma", "m/a", "m + a"], 1, 1),
+      calCheck("Ohm's law relates voltage, current, and...", ["Power", "Resistance", "Charge", "Capacitance"], 1, 2),
+      calCheck("In an isolated system, total energy is...", ["Always increasing", "Conserved", "Always decreasing", "Zero"], 1, 2)
+    ]),
+    // student_athlete
+    stats: Object.freeze([
+      calCheck("A p-value represents the probability of...", ["The null hypothesis being true", "Observing data this extreme if the null is true", "The alternative being true", "Making a Type II error"], 1, 1),
+      calCheck("Correlation between two variables proves...", ["Causation", "Association, not causation", "Nothing", "Exact prediction"], 1, 2),
+      calCheck("Standard deviation measures...", ["Central tendency", "Spread of data around the mean", "Sample size", "Skewness only"], 1, 2)
+    ]),
+    spanish: Object.freeze([
+      calCheck("The subjunctive mood often expresses...", ["Certainty", "Doubt, desire, or hypothesis", "Past completed actions", "Commands only"], 1, 1),
+      calCheck("'Ser' versus 'estar' distinguishes...", ["Singular from plural", "Permanent from temporary states", "Formal from informal", "Male from female"], 1, 2),
+      calCheck("A direct object pronoun replaces...", ["The verb", "The direct object noun", "The subject", "An adjective"], 1, 2)
+    ]),
+    econ: Object.freeze([
+      calCheck("When demand rises and supply is unchanged, equilibrium price...", ["Falls", "Rises", "Stays the same", "Becomes zero"], 1, 1),
+      calCheck("Opportunity cost is...", ["Money spent", "The value of the next best alternative forgone", "Total revenue", "Fixed cost"], 1, 2),
+      calCheck("Price elasticity of demand measures...", ["Supplier profit", "Responsiveness of quantity demanded to price changes", "Government revenue", "Production cost"], 1, 2)
+    ]),
+    health: Object.freeze([
+      calCheck("The immediate energy system for a 100m sprint is...", ["Oxidative phosphorylation", "ATP-PC (phosphagen) system", "Glycolysis only", "Fat oxidation"], 1, 1),
+      calCheck("Type I muscle fibers are...", ["Fast-twitch and fatigable", "Slow-twitch and fatigue-resistant", "Only in cardiac muscle", "Non-contractile"], 1, 2),
+      calCheck("VO2 max measures...", ["Lung volume", "Maximal oxygen uptake during exercise", "Heart rate", "Blood pressure"], 1, 2)
+    ]),
+    // commuter_part_time
+    accounting: Object.freeze([
+      calCheck("Double-entry bookkeeping means every transaction affects...", ["One account", "At least two accounts", "Only assets", "Only liabilities"], 1, 1),
+      calCheck("Accrual accounting records revenue when...", ["Cash is received", "It is earned", "The fiscal year ends", "The invoice is printed"], 1, 2),
+      calCheck("The fundamental accounting equation is...", ["Assets = Liabilities + Equity", "Assets = Liabilities - Equity", "Revenue = Expenses", "Cash = Profit"], 0, 2)
+    ]),
+    psych: Object.freeze([
+      calCheck("Classical conditioning pairs a neutral stimulus with...", ["A punishment", "An unconditioned stimulus", "A reward only", "Nothing"], 1, 1),
+      calCheck("Short-term (working) memory capacity is roughly...", ["Unlimited", "7 plus or minus 2 items", "1 item", "1000 items"], 1, 2),
+      calCheck("Cognitive dissonance is the discomfort from...", ["Too much sleep", "Holding conflicting beliefs or actions", "Loud noises", "Physical pain"], 1, 2)
+    ]),
+    algebra: Object.freeze([
+      calCheck("The determinant of a 2x2 matrix [[a,b],[c,d]] is...", ["a+b+c+d", "ad - bc", "ac - bd", "a*d + b*c"], 1, 1),
+      calCheck("A vector space must be closed under...", ["Only addition", "Addition and scalar multiplication", "Only multiplication", "Division"], 1, 2),
+      calCheck("Linearly independent vectors means...", ["All are zero", "No vector is a linear combination of the others", "They are all parallel", "They span only a line"], 1, 2)
+    ]),
+    writing: Object.freeze([
+      calCheck("A thesis statement should be...", ["A question", "A clear, arguable claim", "A quotation", "A summary of the conclusion"], 1, 1),
+      calCheck("Active voice means...", ["The subject performs the action", "The object performs the action", "There is no verb", "The sentence is passive"], 0, 2),
+      calCheck("In-text citations typically include...", ["Only the title", "Author and year or page number", "The URL only", "No information"], 1, 2)
+    ]),
+    // sleep_first_recovery
+    physics2: Object.freeze([
+      calCheck("Faraday's law relates a changing magnetic flux to...", ["Induced EMF", "Resistance", "Charge", "Mass"], 0, 1),
+      calCheck("Capacitance is measured in...", ["Henries", "Farads", "Teslas", "Ohms"], 1, 2),
+      calCheck("The Lorentz force on a moving charge in a magnetic field is...", ["Always zero", "Perpendicular to both velocity and field", "Parallel to velocity", "Independent of charge"], 1, 2)
+    ]),
+    literature: Object.freeze([
+      calCheck("Iambic pentameter has...", ["Five stressed syllables", "Ten syllables in five iambic feet", "No rhythm", "Exactly eight lines"], 1, 1),
+      calCheck("An unreliable narrator is one who...", ["Never speaks", "Cannot be fully trusted to tell the truth", "Is always the hero", "Only appears in poetry"], 1, 2),
+      calCheck("Symbolism in literature uses objects or events to represent...", ["Only themselves", "Deeper abstract ideas", "The author's biography", "Historical dates"], 1, 2)
+    ]),
+    government: Object.freeze([
+      calCheck("Checks and balances ensure that...", ["One branch holds all power", "Each branch can limit the others", "The president controls courts", "States override federal law"], 1, 1),
+      calCheck("Judicial review is the power to...", ["Write legislation", "Declare laws unconstitutional", "Veto bills", "Command the military"], 1, 2),
+      calCheck("Federalism divides power between...", ["Two presidents", "National and state governments", "Courts and Congress only", "Political parties"], 1, 2)
+    ])
+  });
+
+  function calibrationClassificationForBias(bias) {
+    if (bias > CALIBRATION_BIAS_THRESHOLD) {
+      return "overconfident";
+    }
+    if (bias < -CALIBRATION_BIAS_THRESHOLD) {
+      return "underconfident";
+    }
+    return "calibrated";
+  }
+
+  // Exact calibration bias for one topic: positive means the student overestimates their
+  // recall (overconfident), negative means they underestimate it (underconfident), and a
+  // value within +/- CALIBRATION_BIAS_THRESHOLD of zero counts as calibrated.
+  function computeCalibrationBias(selfConfidence, verifiedRecall) {
+    if (!finiteNumber(selfConfidence) || selfConfidence < 0 || selfConfidence > 1) {
+      throw new RangeError("selfConfidence must be in the range 0..1");
+    }
+    if (!finiteNumber(verifiedRecall) || verifiedRecall < 0 || verifiedRecall > 1) {
+      throw new RangeError("verifiedRecall must be in the range 0..1");
+    }
+    const bias = round(selfConfidence - verifiedRecall, 6);
+    return {
+      bias,
+      classification: calibrationClassificationForBias(bias),
+      selfConfidence: round(selfConfidence, 6),
+      verifiedRecall: round(verifiedRecall, 6)
+    };
+  }
+
+  // Bounded deterministic mastery adjustment. Overconfidence (positive bias) lowers the
+  // topic's initial stability because actual mastery is weaker than the student believes;
+  // underconfidence (negative bias) raises it. The proportional shift is capped at
+  // CALIBRATION_MAX_SHIFT and the result is clamped strictly to the engine's valid stability
+  // bounds [MIN_STABILITY_DAYS, CALIBRATION_MAX_STABILITY], matching workspace validation.
+  function computeMasteryAdjustment(currentStability, bias) {
+    if (!finiteNumber(currentStability) || currentStability <= 0) {
+      throw new RangeError("currentStability must be a finite positive number");
+    }
+    if (!finiteNumber(bias) || bias < -1 || bias > 1) {
+      throw new RangeError("bias must be in the range -1..1");
+    }
+    const rawShift = -bias * CALIBRATION_SENSITIVITY;
+    const shift = clamp(rawShift, -CALIBRATION_MAX_SHIFT, CALIBRATION_MAX_SHIFT);
+    const unclamped = currentStability * (1 + shift);
+    const adjustedStability = round(clamp(unclamped, MIN_STABILITY_DAYS, CALIBRATION_MAX_STABILITY), 6);
+    return {
+      currentStability: round(currentStability, 6),
+      adjustedStability,
+      shift: round(shift, 6),
+      rawShift: round(rawShift, 6),
+      clamped: Math.abs(adjustedStability - unclamped) > EPSILON,
+      delta: round(adjustedStability - currentStability, 6)
+    };
+  }
+
+  // Courses in the workspace that can be calibrated, in stable order. A course is a "default
+  // subject" when its id has built-in concept checks; anything else uses the transparent
+  // self-rated quiz score fallback.
+  function listCalibrationCourses(inputWorkspace) {
+    const workspace = normalizeWorkspace(inputWorkspace);
+    return workspace.courses.map(function describeCourse(course) {
+      const checks = CALIBRATION_CHECKS[course.id] || null;
+      return {
+        courseId: course.id,
+        courseName: course.name,
+        examDay: course.examDay,
+        topicCount: course.topics.length,
+        hasBuiltinChecks: Boolean(checks),
+        checkCount: checks ? checks.length : 0,
+        topics: course.topics.map(function describeTopic(topic) {
+          return {
+            topicId: topic.id,
+            topicName: topic.name,
+            difficulty: topic.difficulty,
+            currentStability: topic.stability
+          };
+        })
+      };
+    });
+  }
+
+  // Builds the interactive calibration session for one course: the concept checks (or the
+  // custom-exam fallback flag) plus every topic with its current stability so the UI can
+  // render confidence sliders.
+  function buildCalibrationSession(inputWorkspace, courseId) {
+    const workspace = normalizeWorkspace(inputWorkspace);
+    const course = workspace.courses.find(function findCourse(item) { return item.id === courseId; });
+    if (!course) {
+      throw new RangeError("unknown course id " + courseId);
+    }
+    const checks = CALIBRATION_CHECKS[course.id] || null;
+    return {
+      courseId: course.id,
+      courseName: course.name,
+      examDay: course.examDay,
+      hasBuiltinChecks: Boolean(checks),
+      checks: checks ? checks.map(function publicCheck(check, index) {
+        return {
+          index,
+          prompt: check.prompt,
+          options: check.options.slice(),
+          weight: check.weight
+        };
+      }) : [],
+      topics: course.topics.map(function sessionTopic(topic) {
+        return {
+          topicId: topic.id,
+          topicName: topic.name,
+          difficulty: topic.difficulty,
+          currentStability: topic.stability,
+          weight: topic.weight
+        };
+      })
+    };
+  }
+
+  // Scores the 3 concept-check answers into a verified recall in 0..1. Each correct answer
+  // contributes its difficulty weight; the verified recall is the weighted fraction correct.
+  // Answers must be an array of option indexes (0..3) with one entry per check.
+  function scoreConceptChecks(courseId, answers) {
+    const checks = CALIBRATION_CHECKS[courseId];
+    if (!checks) {
+      throw new RangeError("no built-in concept checks for course " + courseId);
+    }
+    if (!Array.isArray(answers) || answers.length !== checks.length) {
+      throw new RangeError("answers must be an array of " + checks.length + " option indexes");
+    }
+    let earned = 0;
+    let total = 0;
+    const detail = checks.map(function scoreCheck(check, index) {
+      const answer = answers[index];
+      if (!Number.isInteger(answer) || answer < 0 || answer >= check.options.length) {
+        throw new RangeError("answers[" + index + "] must be an option index in 0.." + (check.options.length - 1));
+      }
+      const correct = answer === check.answerIndex;
+      total += check.weight;
+      if (correct) {
+        earned += check.weight;
+      }
+      return { index, correct, weight: check.weight, answerIndex: check.answerIndex };
+    });
+    return {
+      verifiedRecall: total > 0 ? round(earned / total, 6) : 0,
+      correctCount: detail.filter(function isCorrect(item) { return item.correct; }).length,
+      checkCount: checks.length,
+      detail
+    };
+  }
+
+  // Validates and normalizes the student's calibration responses. For default subjects the
+  // verified recall comes from scoreConceptChecks; for custom exams it falls back to the
+  // transparent self-rated quiz score (0..1). Per-topic confidence ratings are required for
+  // every topic in the course.
+  function normalizeCalibrationResponses(session, responses) {
+    if (!isPlainObject(responses)) {
+      throw new TypeError("responses must be an object");
+    }
+    let verifiedRecall;
+    let verifiedSource;
+    let conceptDetail = null;
+    if (session.hasBuiltinChecks) {
+      const scored = scoreConceptChecks(session.courseId, responses.conceptAnswers);
+      verifiedRecall = scored.verifiedRecall;
+      verifiedSource = "builtin_concept_checks";
+      conceptDetail = scored.detail;
+    } else {
+      const quiz = responses.selfQuizScore;
+      if (!finiteNumber(quiz) || quiz < 0 || quiz > 1) {
+        throw new RangeError("selfQuizScore must be in the range 0..1 for custom exams");
+      }
+      verifiedRecall = round(quiz, 6);
+      verifiedSource = "self_rated_quiz";
+    }
+    const confidence = responses.topicConfidence;
+    if (!isPlainObject(confidence)) {
+      throw new TypeError("topicConfidence must be an object keyed by topic id");
+    }
+    const topicConfidence = session.topics.map(function readConfidence(topic) {
+      const value = confidence[topic.topicId];
+      if (!finiteNumber(value) || value < 0 || value > 1) {
+        throw new RangeError("topicConfidence." + topic.topicId + " must be in the range 0..1");
+      }
+      return { topicId: topic.topicId, confidence: round(value, 6) };
+    });
+    return { verifiedRecall, verifiedSource, conceptDetail, topicConfidence };
+  }
+
+  // Scores a full calibration session: per-topic calibration bias, classification, and the
+  // bounded mastery adjustment for each topic, plus the overall course-level bias.
+  function scoreCalibration(inputWorkspace, courseId, responses) {
+    const workspace = normalizeWorkspace(inputWorkspace);
+    const session = buildCalibrationSession(workspace, courseId);
+    const normalized = normalizeCalibrationResponses(session, responses);
+    const course = workspace.courses.find(function findCourse(item) { return item.id === courseId; });
+    const topicResults = session.topics.map(function scoreTopic(topic, index) {
+      const confidenceEntry = normalized.topicConfidence[index];
+      const biasResult = computeCalibrationBias(confidenceEntry.confidence, normalized.verifiedRecall);
+      const adjustment = computeMasteryAdjustment(topic.currentStability, biasResult.bias);
+      return {
+        topicId: topic.topicId,
+        topicName: topic.topicName,
+        difficulty: topic.difficulty,
+        weight: topic.weight,
+        selfConfidence: biasResult.selfConfidence,
+        verifiedRecall: biasResult.verifiedRecall,
+        bias: biasResult.bias,
+        classification: biasResult.classification,
+        currentStability: adjustment.currentStability,
+        adjustedStability: adjustment.adjustedStability,
+        stabilityShift: adjustment.shift,
+        stabilityDelta: adjustment.delta,
+        clamped: adjustment.clamped
+      };
+    });
+    const weightTotal = topicResults.reduce(function sumWeight(sum, topic) { return sum + topic.weight; }, 0);
+    const overallBias = weightTotal > 0
+      ? round(topicResults.reduce(function sumBias(sum, topic) { return sum + topic.bias * topic.weight; }, 0) / weightTotal, 6)
+      : 0;
+    return {
+      courseId: session.courseId,
+      courseName: session.courseName,
+      examDay: session.examDay,
+      hasBuiltinChecks: session.hasBuiltinChecks,
+      verifiedSource: normalized.verifiedSource,
+      verifiedRecall: normalized.verifiedRecall,
+      conceptDetail: normalized.conceptDetail,
+      topicResults,
+      overallBias,
+      overallClassification: calibrationClassificationForBias(overallBias),
+      overconfidentCount: topicResults.filter(function isOver(t) { return t.classification === "overconfident"; }).length,
+      underconfidentCount: topicResults.filter(function isUnder(t) { return t.classification === "underconfident"; }).length,
+      calibratedCount: topicResults.filter(function isCal(t) { return t.classification === "calibrated"; }).length
+    };
+  }
+
+  // Applies the scored calibration adjustments to a deep copy of the workspace and returns
+  // the re-validated normalized result. Pure: the input workspace is never mutated.
+  function buildCalibratedWorkspace(inputWorkspace, courseId, responses) {
+    const workspace = normalizeWorkspace(inputWorkspace);
+    const scored = scoreCalibration(workspace, courseId, responses);
+    const next = JSON.parse(JSON.stringify(workspace));
+    const course = next.courses.find(function findCourse(item) { return item.id === courseId; });
+    if (!course) {
+      throw new RangeError("unknown course id " + courseId);
+    }
+    scored.topicResults.forEach(function applyAdjustment(result) {
+      const topic = course.topics.find(function findTopic(item) { return item.id === result.topicId; });
+      if (topic) {
+        topic.stability = result.adjustedStability;
+      }
+    });
+    const validation = validateWorkspace(next);
+    if (!validation.valid) {
+      throw new Error("calibrated workspace failed validation: " + validation.errors.join("; "));
+    }
+    return { workspace: validation.workspace, scored };
+  }
+
+  // Per-course study minutes from a schedule result, keyed by course id.
+  function courseMinutesById(scheduleResult) {
+    const map = new Map();
+    scheduleResult.blocks.forEach(function accumulate(block) {
+      if (block.history) {
+        return;
+      }
+      map.set(block.courseId, (map.get(block.courseId) || 0) + block.minutes);
+    });
+    return map;
+  }
+
+  // Compact before/after recall summary for the calibration proof, at the same one-decimal
+  // precision the metric cards show, plus per-course expected exam-day recall.
+  function calibrationPlanSummary(scheduleResult) {
+    return {
+      examRecallPercent: round(scheduleResult.metrics.examRecallPercent, 1),
+      worstTopicRecallPercent: round(scheduleResult.metrics.worstTopicRecallPercent, 1),
+      totalMinutes: scheduleResult.metrics.totalMinutes,
+      totalBlocks: scheduleResult.metrics.totalBlocks,
+      sleepCompliancePercent: round(scheduleResult.metrics.sleepCompliancePercent, 1),
+      courses: scheduleResult.courseOutcomes.map(function courseSummary(course) {
+        return {
+          courseId: course.id,
+          courseName: course.name,
+          examDay: course.examDay,
+          recallPercent: round(course.recall * 100, 1),
+          targetPercent: round(course.targetRecall * 100, 1)
+        };
+      })
+    };
+  }
+
+  // Runs the real deterministic optimizer on the current workspace and on the calibrated
+  // copy, so every before/after delta is exact optimizer output. Returns the per-exam and
+  // overall expected exam-day recall before and after, the exact study-hours reallocation
+  // per course (minutes freed from now-mastered topics and shifted into now-weak topics),
+  // and proof that the sleep-guard and zero-clash invariants still hold. The returned
+  // calibratedWorkspace is what Apply Calibration commits; the caller snapshots the prior
+  // workspace for bit-for-bit exact undo.
+  function simulateCalibration(inputWorkspace, courseId, responses, strategy) {
+    const workspace = normalizeWorkspace(inputWorkspace);
+    const chosenStrategy = strategy || "spaced_optimal";
+    if (!["spaced_optimal", "cram_last_minute", "equal_time"].includes(chosenStrategy)) {
+      throw new RangeError("strategy must be spaced_optimal, cram_last_minute, or equal_time");
+    }
+    const built = buildCalibratedWorkspace(workspace, courseId, responses);
+    const scored = built.scored;
+    const before = scheduleWorkspace(workspace, chosenStrategy);
+    const after = scheduleWorkspace(built.workspace, chosenStrategy);
+    const beforeSummary = calibrationPlanSummary(before);
+    const afterSummary = calibrationPlanSummary(after);
+    const beforeMinutes = courseMinutesById(before);
+    const afterMinutes = courseMinutesById(after);
+    const reallocation = workspace.courses.map(function courseDelta(course) {
+      const beforeMin = beforeMinutes.get(course.id) || 0;
+      const afterMin = afterMinutes.get(course.id) || 0;
+      return {
+        courseId: course.id,
+        courseName: course.name,
+        beforeMinutes: beforeMin,
+        afterMinutes: afterMin,
+        deltaMinutes: afterMin - beforeMin
+      };
+    });
+    const freedMinutes = reallocation.reduce(function sumFreed(sum, entry) {
+      return sum + Math.max(0, -entry.deltaMinutes);
+    }, 0);
+    const absorbedMinutes = reallocation.reduce(function sumAbsorbed(sum, entry) {
+      return sum + Math.max(0, entry.deltaMinutes);
+    }, 0);
+    // Sleep-guard invariant: every block in the calibrated plan still ends by the sleep
+    // cutoff and starts at or after the morning hour.
+    const cutoffMinutes = minutesFromHour(sleepCutoffHour(workspace.settings));
+    const morningMinutes = minutesFromHour(workspace.settings.morningHour);
+    const sleepGuardHolds = after.blocks.every(function withinSleep(block) {
+      return block.endMin <= cutoffMinutes + EPSILON && block.startMin >= morningMinutes - EPSILON;
+    });
+    // Zero-clash invariant: no two blocks in the calibrated plan overlap in time.
+    const sortedBlocks = after.blocks.slice().sort(function byTime(a, b) {
+      return a.day - b.day || a.startMin - b.startMin;
+    });
+    let zeroClashHolds = true;
+    for (let index = 1; index < sortedBlocks.length; index += 1) {
+      const previous = sortedBlocks[index - 1];
+      const current = sortedBlocks[index];
+      if (current.day === previous.day && current.startMin < previous.endMin - EPSILON) {
+        zeroClashHolds = false;
+        break;
+      }
+    }
+    return {
+      ok: true,
+      strategy: chosenStrategy,
+      courseId: scored.courseId,
+      courseName: scored.courseName,
+      scored,
+      calibratedWorkspace: built.workspace,
+      preCalibrationWorkspace: workspace,
+      before: beforeSummary,
+      after: afterSummary,
+      deltas: {
+        examRecallPercent: round(afterSummary.examRecallPercent - beforeSummary.examRecallPercent, 1),
+        worstTopicRecallPercent: round(afterSummary.worstTopicRecallPercent - beforeSummary.worstTopicRecallPercent, 1),
+        totalMinutes: afterSummary.totalMinutes - beforeSummary.totalMinutes,
+        totalBlocks: afterSummary.totalBlocks - beforeSummary.totalBlocks
+      },
+      perCourseRecall: workspace.courses.map(function perCourse(course) {
+        const beforeCourse = beforeSummary.courses.find(function findBefore(item) { return item.courseId === course.id; });
+        const afterCourse = afterSummary.courses.find(function findAfter(item) { return item.courseId === course.id; });
+        return {
+          courseId: course.id,
+          courseName: course.name,
+          examDay: course.examDay,
+          beforeRecallPercent: beforeCourse ? beforeCourse.recallPercent : null,
+          afterRecallPercent: afterCourse ? afterCourse.recallPercent : null,
+          deltaRecallPercent: beforeCourse && afterCourse ? round(afterCourse.recallPercent - beforeCourse.recallPercent, 1) : null
+        };
+      }),
+      reallocation: {
+        courses: reallocation,
+        freedMinutes,
+        absorbedMinutes,
+        netMinutes: afterSummary.totalMinutes - beforeSummary.totalMinutes
+      },
+      invariants: {
+        sleepGuardHolds,
+        zeroClashHolds,
+        sleepCutoffMin: cutoffMinutes,
+        morningMinutes
+      }
+    };
+  }
+
+  // Applies the calibration to the workspace and returns the new normalized workspace plus
+  // the full simulation proof. Equivalent to simulateCalibration; provided as a clearly
+  // named commit step for the UI. The caller is responsible for snapshotting the prior
+  // workspace first so Exact Undo can restore it bit-for-bit.
+  function applyCalibration(inputWorkspace, courseId, responses, strategy) {
+    const result = simulateCalibration(inputWorkspace, courseId, responses, strategy);
+    return {
+      ok: result.ok,
+      workspace: result.calibratedWorkspace,
+      preCalibrationWorkspace: result.preCalibrationWorkspace,
+      scored: result.scored,
+      before: result.before,
+      after: result.after,
+      deltas: result.deltas,
+      perCourseRecall: result.perCourseRecall,
+      reallocation: result.reallocation,
+      invariants: result.invariants,
+      strategy: result.strategy
+    };
+  }
+
   return {
     encodePodInvite,
     decodePodInvite,
@@ -4783,6 +5353,19 @@
     exportBottleneckMarkdown,
     simulateMissedDay,
     dailyLoadHeatmap,
+    CALIBRATION_CHECKS,
+    CALIBRATION_CLASSIFICATIONS,
+    CALIBRATION_BIAS_THRESHOLD,
+    CALIBRATION_SENSITIVITY,
+    CALIBRATION_MAX_SHIFT,
+    computeCalibrationBias,
+    computeMasteryAdjustment,
+    listCalibrationCourses,
+    buildCalibrationSession,
+    scoreConceptChecks,
+    scoreCalibration,
+    simulateCalibration,
+    applyCalibration,
     setBlockDone,
     finishedBlockConflicts,
     replanAfterMissedDay,

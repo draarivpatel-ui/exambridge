@@ -15,7 +15,7 @@ The project has zero runtime dependencies, zero development dependencies, and no
 ## Why ExamBridge stands out
 
 - Provably optimal on small instances. For workspaces with at most four topics and six candidate slots the optimizer exhaustively enumerates every assignment, and the test suite checks it against an independent brute-force oracle. On those instances the plan is the verified best, not a heuristic guess.
-- A heavy proof burden with zero dependencies. 90 tests and 1945 assertions run on the built-in Node test runner with zero runtime and zero development dependencies. Every export is verified byte by byte: RFC 4180 CSV with formula-injection neutralization, RFC 5545 calendar with byte-aware folding and DST-safe UTC, and escaping-safe Markdown.
+- A heavy proof burden with zero dependencies. 143 tests and 3672 assertions run on the built-in Node test runner with zero runtime and zero development dependencies. Every export is verified byte by byte: RFC 4180 CSV with formula-injection neutralization, RFC 5545 calendar with byte-aware folding and DST-safe UTC, and escaping-safe Markdown.
 - Spaced beats cram on every realistic scenario. Across all six curated presets the spaced plan lifts weakest-topic recall past both an equal split of the same slots and a last-minute cram baseline, with the cram gap ranging from 2.1 to 5.9 points (see the preset table below).
 - Offline first by construction. No network-required assets, no remote fonts or scripts, a stale-while-revalidate service worker, and local-only autosave.
 
@@ -36,13 +36,30 @@ npm run check
 npm test
 ```
 
-The check script verifies JavaScript syntax, the empty dependency objects, offline asset paths, PNG signatures, absence of external scheme strings in runtime code (documentation files may reference project URLs), and absence of UTF-8 en or em dash bytes. The test suite uses the built-in Node test runner: 90 tests and 1945 assertions, all passing, and it prints its exact assertion count.
+The check script verifies JavaScript syntax, the empty dependency objects, offline asset paths, PNG signatures, absence of external scheme strings in runtime code (documentation files may reference project URLs), and absence of UTF-8 en or em dash bytes. The test suite uses the built-in Node test runner: 143 tests and 3672 assertions, all passing, and it prints its exact assertion count.
 
 Useful regeneration command:
 
 ```sh
 npm run icons
 ```
+
+## What changed in v16
+
+- Added the Interactive Mastery Quick-Check & Live Forgetting-Curve Recalibrator ("Prove Your Readiness"). Students chronically overestimate or underestimate how well they know each exam topic, so the new panel lets a student pick any active exam subject and complete a 3-question rapid diagnostic. Default preset subjects use built-in deterministic concept checks (three questions per course, each with four options, a correct answer, and a difficulty weight); custom user exams fall back transparently to a self-rated quiz score from 0 to 100%.
+- The engine computes exact Calibration Bias per topic (overconfident, calibrated, or underconfident, with a +/-10% threshold) and a bounded, deterministic mastery adjustment. Overconfidence lowers a topic's initial stability because actual mastery is weaker than the student believes; underconfidence raises it. The proportional shift is capped at 35% and the result is clamped strictly to the engine's valid stability bounds (0.05 to 120 days), matching workspace validation.
+- The panel previews and applies the real ExamBridge deterministic optimizer live. Before and after Apply Calibration it shows exact Expected Exam-Day Recall per exam and overall, exact Study Hours Reallocated (minutes freed from now-mastered topics and shifted into now-weak topics), and proof that the sleep-guard and zero-clash invariants still hold. One click on Apply Calibration commits the calibrated workspace; Exact Undo restores the prior mastery and schedule bit-for-bit through an engine-normalized snapshot.
+- A pure-DOM SVG Confidence vs Verified Recall Calibration Strip renders each topic as a row with a hollow confidence dot, a filled verified-recall dot, and a color-coded bias line (accent for overconfident, teal for underconfident, muted for calibrated) against a dashed perfect-calibration diagonal. All colors resolve from the same CSS custom properties as the rest of the app, meeting WCAG AA contrast (text >= 4.5:1, bars/borders >= 3.0:1) in both light and dark themes. All buttons and controls keep >= 44x44px touch targets on mobile.
+- The calibration summary is included in the print brief, and a `beforeprint` listener renders the brief on native Cmd+P / Ctrl+P so the print path stays complete and compact without passing through the Print brief button. `#plan=` hash sharing preserves and recomputes calibration cleanly because the panel always runs on the loaded workspace.
+- Added 27 regression tests (143 total, 3672 assertions) covering calibration bias math and classification thresholds, deterministic mastery clamping to engine bounds, concept-check scoring, real optimizer before/after recall proof with exact parity against direct scheduleWorkspace calls, Exact Undo bit-for-bit restoration, sleep-guard and zero-clash preservation across all six presets, custom-exam self-rated fallback, determinism across repeated runs, all three strategies, input-workspace immutability, the app-level panel wiring, safe-DOM SVG construction (zero unsafe innerHTML), narrow-viewport and touch-target CSS rules, and print rules.
+- Service worker cache bumped to `exambridge-cache-v16`.
+
+## What changed in v15
+
+- Added the Daily Check-In missed-day simulator with exact before/after recall deltas and one-click Exact Undo. Picking a day re-runs the real deterministic optimizer on a copy where that day is marked missed, showing exact deltas for weakest-topic recall, exam-day recall, study time, and block count. Edge states (day beyond horizon, day already past, day already skipped, no blocks that day, already caught up, zero remaining capacity) report honest messages instead of failing.
+- Added the exam-week cognitive load and burnout heatmap SVG rendered with safe DOM (createElementNS only). Each day column shows scheduled minutes as a stacked subject-mix bar, sleep-guard headroom as a marker, and a peak-fatigue warning triangle when the day load exceeds the daily cap or the latest block ends at or past the sleep cutoff.
+- Added 26 regression tests (116 total, 2306 assertions) covering missed-day simulation math, edge-state honesty, sleep-guard and zero-clash preservation, Exact Undo bit-for-bit restoration, heatmap data derivation, determinism, and the app-level panel wiring.
+- Service worker cache bumped to `exambridge-cache-v15`.
 
 ## What changed in v14
 

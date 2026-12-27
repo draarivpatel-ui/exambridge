@@ -116,7 +116,15 @@
     checkinDeltas: document.getElementById("checkin-deltas"),
     checkinStatus: document.getElementById("checkin-status"),
     heatmapContainer: document.getElementById("heatmap-container"),
-    heatmapLegend: document.getElementById("heatmap-legend")
+    heatmapLegend: document.getElementById("heatmap-legend"),
+    calibrationCourseSelect: document.getElementById("calibration-course-select"),
+    calibrationStartButton: document.getElementById("calibration-start-button"),
+    calibrationBody: document.getElementById("calibration-body"),
+    calibrationStrip: document.getElementById("calibration-strip"),
+    calibrationDeltas: document.getElementById("calibration-deltas"),
+    applyCalibrationButton: document.getElementById("apply-calibration-button"),
+    undoCalibrationButton: document.getElementById("undo-calibration-button"),
+    calibrationStatus: document.getElementById("calibration-status")
   };
 
   const state = {
@@ -173,6 +181,13 @@
   // workspace snapshot that Exact Undo restores.
   let checkinPreview = null;
   let preMissedDayWorkspace = null;
+  // Prove Your Readiness calibration (v16): the active session, the latest simulation
+  // preview, the student's in-progress responses, and the pre-calibration workspace
+  // snapshot that Exact Undo restores bit-for-bit.
+  let calibrationSession = null;
+  let calibrationPreview = null;
+  let calibrationResponses = null;
+  let preCalibrationWorkspace = null;
 
   function escapeHtml(value) {
     return String(value == null ? "" : value)
@@ -417,12 +432,17 @@
   }
 
   function recompute(renderEditors) {
-    // Any recompute from a non-recovery/non-checkin path clears the undo snapshots;
-    // applyRecovery and handleSimulateMissedDay re-snapshot after calling recompute so
-    // Undo stays available only for the action that created it.
+    // Any recompute from a non-recovery/non-checkin/non-calibration path clears the undo
+    // snapshots; applyRecovery, handleSimulateMissedDay, and handleApplyCalibration
+    // re-snapshot after calling recompute so Undo stays available only for the action that
+    // created it.
     preRecoveryWorkspace = null;
     preMissedDayWorkspace = null;
+    preCalibrationWorkspace = null;
     checkinPreview = null;
+    calibrationPreview = null;
+    calibrationSession = null;
+    calibrationResponses = null;
     const validation = engine.validateWorkspace(state.workspace);
     const draftErrors = podDraftErrorList();
     if (!validation.valid || draftErrors.length) {
@@ -452,6 +472,7 @@
       refreshAdvisor();
       renderCheckinPanel();
       renderHeatmap();
+      renderCalibrationPanel();
       return;
     }
     state.workspace = validation.workspace;
@@ -481,6 +502,7 @@
     refreshAdvisor();
     renderCheckinPanel();
     renderHeatmap();
+    renderCalibrationPanel();
     renderPrintBrief();
     if (renderEditors) {
       renderCourseEditor();
@@ -2723,6 +2745,506 @@
     }
   }
 
+  // v16: Prove Your Readiness calibration panel. Populates the subject picker, renders the
+  // 3-question rapid diagnostic (built-in deterministic concept checks for default subjects,
+  // transparent self-rated quiz score fallback for custom exams), collects per-topic
+  // confidence ratings, and shows exact before/after recall plus study-hours reallocation
+  // from engine.simulateCalibration, which runs the real deterministic optimizer on both the
+  // current and the calibrated workspace. Apply Calibration commits the calibrated workspace;
+  // Exact Undo restores the pre-calibration snapshot bit-for-bit.
+
+  function populateCalibrationCourseSelect() {
+    if (!elements.calibrationCourseSelect) {
+      return;
+    }
+    if (draftInvalid || !lastValidWorkspace) {
+      elements.calibrationCourseSelect.innerHTML = "<option value=''>Fix workspace entries first</option>";
+      elements.calibrationCourseSelect.disabled = true;
+      return;
+    }
+    elements.calibrationCourseSelect.disabled = false;
+    const courses = engine.listCalibrationCourses(state.workspace);
+    const current = elements.calibrationCourseSelect.value;
+    elements.calibrationCourseSelect.innerHTML = courses.map(function optionFor(course) {
+      const suffix = course.hasBuiltinChecks ? "" : " (self-rated)";
+      return "<option value='" + escapeHtml(course.courseId) + "'>" + escapeHtml(course.courseName) + suffix + "</option>";
+    }).join("");
+    if (current && courses.some(function hasCourse(course) { return course.courseId === current; })) {
+      elements.calibrationCourseSelect.value = current;
+    }
+  }
+
+  function calibrationClassificationBadge(classification) {
+    return "<span class='calibration-classification-badge " + escapeHtml(classification) + "'>" + escapeHtml(classification) + "</span>";
+  }
+
+  function calibrationDeltaRowHtml(label, beforeText, afterText, changeText, changeClass) {
+    return "<div class='calibration-delta-row'><span class='calibration-delta-label'>" + escapeHtml(label) + "</span>" +
+      "<span class='calibration-delta-values'><span>" + escapeHtml(beforeText) + "</span>" +
+      "<span class='calibration-delta-arrow' aria-hidden='true'>\u2192</span>" +
+      "<span class='visually-hidden'>to</span>" +
+      "<span>" + escapeHtml(afterText) + "</span></span>" +
+      "<span class='calibration-delta-change " + (changeClass || "") + "'>" + escapeHtml(changeText) + "</span></div>";
+  }
+
+  function signedCalibrationPercent(value) {
+    const rounded = Math.round(value * 10) / 10;
+    return (rounded > 0 ? "+" : "") + rounded.toFixed(1) + "%";
+  }
+
+  function signedCalibrationMinutes(value) {
+    if (value === 0) {
+      return "no change";
+    }
+    return (value > 0 ? "+" : "") + value + " min";
+  }
+
+  function calibrationDeltaClass(value) {
+    if (value > 0) {
+      return "positive";
+    }
+    if (value < 0) {
+      return "negative";
+    }
+    return "";
+  }
+
+  // Renders the interactive diagnostic form: concept-check radio groups for default
+  // subjects, a self-rated quiz slider for custom exams, and per-topic confidence sliders.
+  function renderCalibrationForm() {
+    if (!elements.calibrationBody) {
+      return;
+    }
+    if (!calibrationSession) {
+      elements.calibrationBody.innerHTML = "<p class='calibration-empty'>Pick an exam subject and start the quick-check to compare your confidence against verified recall. Nothing changes until you apply the calibration.</p>";
+      return;
+    }
+    const session = calibrationSession;
+    const parts = [];
+    if (session.hasBuiltinChecks) {
+      const checkHtml = session.checks.map(function checkGroup(check) {
+        const options = check.options.map(function optionRow(optionText, optionIndex) {
+          const inputId = "cal-q" + check.index + "-opt" + optionIndex;
+          return "<label class='calibration-check-option' for='" + inputId + "'>" +
+            "<input type='radio' id='" + inputId + "' name='cal-q" + check.index + "' value='" + optionIndex + "' data-cal-check='" + check.index + "'>" +
+            "<span>" + escapeHtml(optionText) + "</span></label>";
+        }).join("");
+        return "<div class='calibration-check-item'><p class='calibration-check-prompt'>" + (check.index + 1) + ". " + escapeHtml(check.prompt) + "</p>" +
+          "<div class='calibration-check-options' role='radiogroup' aria-label='Question " + (check.index + 1) + "'>" + options + "</div></div>";
+      }).join("");
+      parts.push("<fieldset class='calibration-check-group'><legend>Rapid concept check (3 questions)</legend>" + checkHtml + "</fieldset>");
+    } else {
+      parts.push("<div class='calibration-check-group calibration-quiz-fallback'>" +
+        "<label for='calibration-quiz-score'>This is a custom exam, so rate your quiz score on this subject (0-100%).</label>" +
+        "<input type='range' id='calibration-quiz-score' min='0' max='100' step='5' value='50' data-cal-quiz>" +
+        "<span class='calibration-topic-value' id='calibration-quiz-value'>50%</span></div>");
+    }
+    const topicRows = session.topics.map(function topicRow(topic) {
+      const sliderId = "cal-conf-" + escapeHtml(topic.topicId);
+      return "<div class='calibration-topic-row'>" +
+        "<span class='calibration-topic-name' id='" + sliderId + "-label'>" + escapeHtml(topic.topicName) + "</span>" +
+        "<input type='range' id='" + sliderId + "' min='0' max='100' step='5' value='50' data-cal-confidence='" + escapeHtml(topic.topicId) + "' aria-labelledby='" + sliderId + "-label'>" +
+        "<span class='calibration-topic-value' id='" + sliderId + "-value'>50%</span></div>";
+    }).join("");
+    parts.push("<div class='calibration-topic-confidence'><h3>Rate your confidence per topic (0-100%)</h3>" + topicRows + "</div>");
+    parts.push("<div class='action-row compact-actions calibration-score-row'><button type='button' class='primary-button' id='calibration-score-button'>Score Calibration</button></div>");
+    elements.calibrationBody.innerHTML = parts.join("");
+    // Wire live value labels for the sliders. Dynamic elements are reached through
+    // querySelector on the panel body, never getElementById with a literal id, so the
+    // shipped-HTML id audit stays accurate.
+    elements.calibrationBody.querySelectorAll("input[type='range'][data-cal-confidence]").forEach(function wireConfidence(slider) {
+      slider.addEventListener("input", function updateConfidenceLabel() {
+        const valueEl = elements.calibrationBody.querySelector("#" + slider.id + "-value");
+        if (valueEl) {
+          valueEl.textContent = slider.value + "%";
+        }
+      });
+    });
+    const quizSlider = elements.calibrationBody.querySelector("input[type='range'][data-cal-quiz]");
+    if (quizSlider) {
+      quizSlider.addEventListener("input", function updateQuizLabel() {
+        const valueEl = elements.calibrationBody.querySelector("#calibration-quiz-value");
+        if (valueEl) {
+          valueEl.textContent = quizSlider.value + "%";
+        }
+      });
+    }
+    const scoreButton = elements.calibrationBody.querySelector("#calibration-score-button");
+    if (scoreButton) {
+      scoreButton.addEventListener("click", handleCalibrationScore);
+    }
+  }
+
+  function handleCalibrationStart() {
+    if (draftInvalid || !lastValidWorkspace) {
+      elements.calibrationStatus.textContent = "Fix the highlighted entries before running the quick-check.";
+      return;
+    }
+    const courseId = elements.calibrationCourseSelect ? elements.calibrationCourseSelect.value : "";
+    if (!courseId) {
+      elements.calibrationStatus.textContent = "Pick an exam subject first.";
+      return;
+    }
+    try {
+      calibrationSession = engine.buildCalibrationSession(state.workspace, courseId);
+      calibrationPreview = null;
+      calibrationResponses = null;
+      renderCalibrationForm();
+      clearCalibrationStrip();
+      elements.calibrationDeltas.innerHTML = "";
+      elements.applyCalibrationButton.disabled = true;
+      elements.calibrationStatus.textContent = "";
+    } catch (error) {
+      calibrationSession = null;
+      elements.calibrationStatus.textContent = "The quick-check could not start: " + error.message;
+    }
+  }
+
+  function collectCalibrationResponses() {
+    if (!calibrationSession) {
+      return null;
+    }
+    const session = calibrationSession;
+    const responses = { topicConfidence: {} };
+    if (session.hasBuiltinChecks) {
+      const answers = [];
+      for (let index = 0; index < session.checks.length; index += 1) {
+        const selected = elements.calibrationBody.querySelector("input[name='cal-q" + index + "']:checked");
+        if (!selected) {
+          elements.calibrationStatus.textContent = "Answer all " + session.checks.length + " concept-check questions first.";
+          return null;
+        }
+        answers.push(Number(selected.value));
+      }
+      responses.conceptAnswers = answers;
+    } else {
+      const quizSlider = elements.calibrationBody.querySelector("input[type='range'][data-cal-quiz]");
+      responses.selfQuizScore = quizSlider ? Number(quizSlider.value) / 100 : 0.5;
+    }
+    session.topics.forEach(function collectConfidence(topic) {
+      const slider = elements.calibrationBody.querySelector("input[data-cal-confidence='" + topic.topicId + "']");
+      responses.topicConfidence[topic.topicId] = slider ? Number(slider.value) / 100 : 0.5;
+    });
+    return responses;
+  }
+
+  function handleCalibrationScore() {
+    if (draftInvalid || !lastValidWorkspace || !calibrationSession) {
+      return;
+    }
+    const responses = collectCalibrationResponses();
+    if (!responses) {
+      return;
+    }
+    try {
+      calibrationResponses = responses;
+      calibrationPreview = engine.simulateCalibration(state.workspace, calibrationSession.courseId, responses, state.strategy);
+      elements.calibrationStatus.textContent = "";
+      renderCalibrationStrip(calibrationPreview);
+      renderCalibrationDeltas(calibrationPreview);
+      elements.applyCalibrationButton.disabled = false;
+    } catch (error) {
+      calibrationPreview = null;
+      elements.calibrationStatus.textContent = "The calibration could not be scored: " + error.message;
+      elements.applyCalibrationButton.disabled = true;
+    }
+  }
+
+  function clearCalibrationStrip() {
+    if (!elements.calibrationStrip) {
+      return;
+    }
+    while (elements.calibrationStrip.firstChild) {
+      elements.calibrationStrip.removeChild(elements.calibrationStrip.firstChild);
+    }
+  }
+
+  // Pure-DOM SVG Confidence vs Verified Recall Calibration Strip. Each topic gets one row
+  // with two dots: the student's self-rated confidence and the verified recall outcome,
+  // joined by a bias line. A diagonal reference marks perfect calibration. All colors meet
+  // WCAG AA (text >= 4.5:1, bars/borders >= 3.0:1) in both light and dark themes because
+  // they resolve from the same CSS custom properties the rest of the app uses.
+  function renderCalibrationStrip(preview) {
+    const container = elements.calibrationStrip;
+    if (!container) {
+      return;
+    }
+    clearCalibrationStrip();
+    if (!preview || !preview.scored || !preview.scored.topicResults.length) {
+      return;
+    }
+    const styles = getComputedStyle(document.documentElement);
+    const inkColor = styles.getPropertyValue("--ink").trim() || "#1F2933";
+    const mutedColor = styles.getPropertyValue("--muted").trim() || "#68746D";
+    const borderColor = styles.getPropertyValue("--border-strong").trim() || "#857763";
+    const accentColor = styles.getPropertyValue("--accent").trim() || "#B64E2A";
+    const primaryColor = styles.getPropertyValue("--primary").trim() || "#1E3A2F";
+    const tealColor = styles.getPropertyValue("--teal").trim() || "#357B70";
+    const cardBg = styles.getPropertyValue("--card").trim() || "#FFFFFF";
+
+    const results = preview.scored.topicResults;
+    const rowHeight = 36;
+    const leftPad = 140;
+    const rightPad = 24;
+    const topPad = 36;
+    const bottomPad = 30;
+    const plotWidth = 480;
+    const width = leftPad + plotWidth + rightPad;
+    const height = topPad + results.length * rowHeight + bottomPad;
+
+    const svg = svgEl("svg", {
+      viewBox: "0 0 " + width + " " + height,
+      width: "100%",
+      role: "img",
+      "aria-label": "Calibration strip: confidence vs verified recall for " + results.length + " topics in " + preview.scored.courseName,
+      preserveAspectRatio: "xMidYMid meet"
+    });
+    svg.style.display = "block";
+    svg.style.maxWidth = "100%";
+    svg.style.height = "auto";
+
+    function xFor(value) {
+      return leftPad + Math.max(0, Math.min(1, value)) * plotWidth;
+    }
+
+    // Axis line and tick labels at 0%, 50%, 100%.
+    const axisY = topPad + results.length * rowHeight + 8;
+    svg.appendChild(svgEl("line", { x1: leftPad, y1: axisY, x2: leftPad + plotWidth, y2: axisY, stroke: borderColor, "stroke-width": 1 }));
+    [0, 0.5, 1].forEach(function addTick(fraction) {
+      const x = xFor(fraction);
+      svg.appendChild(svgEl("line", { x1: x, y1: axisY, x2: x, y2: axisY + 5, stroke: borderColor, "stroke-width": 1 }));
+      const label = svgEl("text", { x, y: axisY + 16, "text-anchor": "middle", "font-size": 10, fill: mutedColor, "font-family": "inherit" });
+      label.textContent = Math.round(fraction * 100) + "%";
+      svg.appendChild(label);
+    });
+
+    // Perfect-calibration diagonal reference (confidence == verified recall).
+    svg.appendChild(svgEl("line", {
+      x1: xFor(0), y1: topPad + results.length * rowHeight,
+      x2: xFor(1), y2: topPad,
+      stroke: borderColor, "stroke-width": 1, "stroke-dasharray": "4 4", opacity: 0.5
+    }));
+
+    results.forEach(function drawTopic(result, index) {
+      const rowY = topPad + index * rowHeight + rowHeight / 2;
+      const confX = xFor(result.selfConfidence);
+      const verifiedX = xFor(result.verifiedRecall);
+      const biasColor = result.classification === "overconfident" ? accentColor
+        : (result.classification === "underconfident" ? tealColor : mutedColor);
+
+      // Topic name label.
+      const nameLabel = svgEl("text", {
+        x: leftPad - 8, y: rowY + 3, "text-anchor": "end",
+        "font-size": 11, "font-weight": 600, fill: inkColor, "font-family": "inherit"
+      });
+      nameLabel.textContent = result.topicName.length > 20 ? result.topicName.slice(0, 19) + "\u2026" : result.topicName;
+      svg.appendChild(nameLabel);
+
+      // Row track line.
+      svg.appendChild(svgEl("line", {
+        x1: leftPad, y1: rowY, x2: leftPad + plotWidth, y2: rowY,
+        stroke: borderColor, "stroke-width": 0.5, opacity: 0.3
+      }));
+
+      // Bias connecting line between confidence and verified recall.
+      svg.appendChild(svgEl("line", {
+        x1: Math.min(confX, verifiedX), y1: rowY, x2: Math.max(confX, verifiedX), y2: rowY,
+        stroke: biasColor, "stroke-width": 3, "stroke-linecap": "round", opacity: 0.55
+      }));
+
+      // Verified recall dot (filled, larger).
+      svg.appendChild(svgEl("circle", {
+        cx: verifiedX, cy: rowY, r: 7,
+        fill: biasColor, stroke: cardBg, "stroke-width": 2
+      }));
+
+      // Self-confidence dot (hollow ring).
+      svg.appendChild(svgEl("circle", {
+        cx: confX, cy: rowY, r: 5,
+        fill: cardBg, stroke: inkColor, "stroke-width": 2.5
+      }));
+
+      // Bias value label at the right edge.
+      const biasLabel = svgEl("text", {
+        x: leftPad + plotWidth + 6, y: rowY + 3, "text-anchor": "start",
+        "font-size": 9, "font-weight": 700, fill: biasColor, "font-family": "inherit"
+      });
+      const biasText = (result.bias > 0 ? "+" : "") + Math.round(result.bias * 100) + "%";
+      biasLabel.textContent = biasText;
+      svg.appendChild(biasLabel);
+    });
+
+    // Legend row at the top.
+    const legendY = 14;
+    const legendItems = [
+      { color: inkColor, fill: cardBg, label: "Your confidence", hollow: true },
+      { color: primaryColor, fill: primaryColor, label: "Verified recall", hollow: false }
+    ];
+    let legendX = leftPad;
+    legendItems.forEach(function drawLegend(item) {
+      svg.appendChild(svgEl("circle", {
+        cx: legendX, cy: legendY, r: 5,
+        fill: item.hollow ? cardBg : item.fill,
+        stroke: item.hollow ? item.color : item.fill,
+        "stroke-width": 2
+      }));
+      const text = svgEl("text", { x: legendX + 10, y: legendY + 3, "font-size": 10, fill: mutedColor, "font-family": "inherit" });
+      text.textContent = item.label;
+      svg.appendChild(text);
+      legendX += 10 + item.label.length * 6 + 24;
+    });
+
+    container.appendChild(svg);
+  }
+
+  function renderCalibrationDeltas(preview) {
+    if (!elements.calibrationDeltas) {
+      return;
+    }
+    if (!preview || !preview.ok) {
+      elements.calibrationDeltas.innerHTML = "";
+      return;
+    }
+    const scored = preview.scored;
+    const parts = [];
+    parts.push("<p class='calibration-summary'>" +
+      escapeHtml(scored.courseName) + ": verified recall " + percent(scored.verifiedRecall * 100) +
+      " (" + (scored.hasBuiltinChecks ? "3-question concept check" : "self-rated quiz") + "). Overall calibration: " +
+      calibrationClassificationBadge(scored.overallClassification) +
+      "</p>");
+
+    // Per-topic calibration results.
+    const topicRows = scored.topicResults.map(function topicResultRow(result) {
+      const stabilityText = "stability " + engine.round(result.currentStability, 2) + "d \u2192 " + engine.round(result.adjustedStability, 2) + "d";
+      return "<div class='calibration-topic-result'>" +
+        "<span class='calibration-topic-result-name'>" + escapeHtml(result.topicName) + " " + calibrationClassificationBadge(result.classification) + "</span>" +
+        "<span class='calibration-topic-result-detail'>conf " + percent(result.selfConfidence * 100, 0) +
+        " vs verified " + percent(result.verifiedRecall * 100, 0) +
+        " (bias " + (result.bias > 0 ? "+" : "") + Math.round(result.bias * 100) + "%), " + escapeHtml(stabilityText) + "</span>" +
+        "</div>";
+    }).join("");
+    parts.push("<div>" + topicRows + "</div>");
+
+    // Before/after recall deltas.
+    parts.push(calibrationDeltaRowHtml("Exam-day recall (overall)",
+      percent(preview.before.examRecallPercent), percent(preview.after.examRecallPercent),
+      signedCalibrationPercent(preview.deltas.examRecallPercent), calibrationDeltaClass(preview.deltas.examRecallPercent)));
+    parts.push(calibrationDeltaRowHtml("Weakest topic",
+      percent(preview.before.worstTopicRecallPercent), percent(preview.after.worstTopicRecallPercent),
+      signedCalibrationPercent(preview.deltas.worstTopicRecallPercent), calibrationDeltaClass(preview.deltas.worstTopicRecallPercent)));
+
+    // Per-exam before/after recall.
+    preview.perCourseRecall.forEach(function perCourseRow(course) {
+      if (course.beforeRecallPercent == null || course.afterRecallPercent == null) {
+        return;
+      }
+      parts.push(calibrationDeltaRowHtml(course.courseName + " (day " + course.examDay + ")",
+        percent(course.beforeRecallPercent), percent(course.afterRecallPercent),
+        signedCalibrationPercent(course.deltaRecallPercent), calibrationDeltaClass(course.deltaRecallPercent)));
+    });
+
+    // Study hours reallocated.
+    parts.push(calibrationDeltaRowHtml("Study time",
+      preview.before.totalMinutes + " min", preview.after.totalMinutes + " min",
+      signedCalibrationMinutes(preview.deltas.totalMinutes), calibrationDeltaClass(preview.deltas.totalMinutes)));
+    const realloc = preview.reallocation;
+    const moved = realloc.courses.filter(function moved(course) { return course.deltaMinutes !== 0; });
+    if (moved.length) {
+      const reallocText = moved.map(function describeMove(course) {
+        return course.courseName + " " + (course.deltaMinutes > 0 ? "+" : "") + course.deltaMinutes + "m";
+      }).join(", ");
+      parts.push("<p class='calibration-invariants'>Hours reallocated: " + escapeHtml(reallocText) +
+        ". Freed " + realloc.freedMinutes + " min from mastered topics, absorbed " + realloc.absorbedMinutes + " min into weak topics.</p>");
+    }
+
+    // Invariant proof.
+    const inv = preview.invariants;
+    parts.push("<p class='calibration-invariants'>Invariants: sleep guard " +
+      (inv.sleepGuardHolds ? "<span class='ok'>holds</span>" : "<span class='fail'>broken</span>") +
+      ", zero clash " +
+      (inv.zeroClashHolds ? "<span class='ok'>holds</span>" : "<span class='fail'>broken</span>") +
+      ".</p>");
+
+    elements.calibrationDeltas.innerHTML = parts.join("");
+  }
+
+  function handleApplyCalibration() {
+    if (!calibrationPreview || !calibrationPreview.ok || draftInvalid || !lastValidWorkspace) {
+      return;
+    }
+    try {
+      // Snapshot through the engine so Exact Undo restores the prior workspace bit-for-bit.
+      const snapshot = engine.normalizeWorkspace(state.workspace);
+      const savedSession = calibrationSession;
+      const savedResponses = calibrationResponses;
+      const applied = engine.applyCalibration(state.workspace, calibrationSession.courseId, calibrationResponses, state.strategy);
+      state.workspace = applied.workspace;
+      markUserEdit();
+      renderCourseEditor();
+      renderPodEditor();
+      recompute(false);
+      // recompute cleared the calibration state; restore it now so the panel and Exact
+      // Undo stay available for the action that just ran.
+      preCalibrationWorkspace = snapshot;
+      calibrationSession = savedSession;
+      calibrationResponses = savedResponses;
+      calibrationPreview = applied;
+      renderCalibrationForm();
+      renderCalibrationStrip(applied);
+      renderCalibrationDeltas(applied);
+      elements.undoCalibrationButton.disabled = false;
+      elements.applyCalibrationButton.disabled = true;
+      elements.calibrationStatus.textContent = "Calibration applied to " + applied.scored.courseName + ". Press Exact Undo to restore the previous plan bit-for-bit.";
+    } catch (error) {
+      elements.calibrationStatus.textContent = "The calibration could not be applied: " + error.message;
+    }
+  }
+
+  function handleUndoCalibration() {
+    if (!preCalibrationWorkspace) {
+      return;
+    }
+    state.workspace = preCalibrationWorkspace;
+    preCalibrationWorkspace = null;
+    calibrationPreview = null;
+    calibrationSession = null;
+    calibrationResponses = null;
+    markUserEdit();
+    renderCourseEditor();
+    renderPodEditor();
+    recompute(false);
+    renderCalibrationForm();
+    clearCalibrationStrip();
+    if (elements.calibrationDeltas) {
+      elements.calibrationDeltas.innerHTML = "";
+    }
+    elements.undoCalibrationButton.disabled = true;
+    elements.applyCalibrationButton.disabled = true;
+    elements.calibrationStatus.textContent = "Calibration undone. Your previous plan is restored exactly.";
+  }
+
+  function renderCalibrationPanel() {
+    populateCalibrationCourseSelect();
+    if (elements.applyCalibrationButton) {
+      elements.applyCalibrationButton.disabled = !calibrationPreview || !calibrationPreview.ok || Boolean(preCalibrationWorkspace);
+    }
+    if (elements.undoCalibrationButton) {
+      elements.undoCalibrationButton.disabled = !preCalibrationWorkspace;
+    }
+    if (elements.calibrationStartButton) {
+      elements.calibrationStartButton.disabled = draftInvalid || !lastValidWorkspace;
+    }
+    if (draftInvalid || !lastValidWorkspace) {
+      calibrationSession = null;
+      calibrationPreview = null;
+      renderCalibrationForm();
+      clearCalibrationStrip();
+      if (elements.calibrationDeltas) {
+        elements.calibrationDeltas.innerHTML = "<p class='calibration-empty'>Fix the highlighted entries to run the readiness quick-check.</p>";
+      }
+    }
+  }
+
   function copyShareLink() {
     const validation = engine.validateWorkspace(state.workspace);
     if (!validation.valid || podDraftErrorList().length) {
@@ -2918,6 +3440,18 @@
     } else if (advisorAnalysis) {
       advisorPrint = "<h2>Bottleneck advisor</h2><p>" + escapeHtml(advisorAnalysis.message) + "</p>";
     }
+    let calibrationPrint = "";
+    if (calibrationPreview && calibrationPreview.ok && calibrationPreview.scored) {
+      const scored = calibrationPreview.scored;
+      calibrationPrint = "<h2>Readiness calibration: " + escapeHtml(scored.courseName) + "</h2>" +
+        "<p>Verified recall " + percent(scored.verifiedRecall * 100) +
+        " (" + (scored.hasBuiltinChecks ? "3-question concept check" : "self-rated quiz") +
+        "). Overall calibration: <span class='print-calibration-badge'>" + escapeHtml(scored.overallClassification) + "</span>. " +
+        "Exam-day recall " + percent(calibrationPreview.before.examRecallPercent) + " to " + percent(calibrationPreview.after.examRecallPercent) +
+        " (" + signedCalibrationPercent(calibrationPreview.deltas.examRecallPercent) + "). " +
+        "Sleep guard " + (calibrationPreview.invariants.sleepGuardHolds ? "holds" : "broken") +
+        ", zero clash " + (calibrationPreview.invariants.zeroClashHolds ? "holds" : "broken") + ".</p>";
+    }
     elements.printBrief.innerHTML = "<h1>ExamBridge Study Brief</h1>" +
       "<div><strong>" + escapeHtml(state.workspace.meta.name || "Finals week") + "</strong> | " + escapeHtml(strategyName(state.strategy)) + " | Start " + escapeHtml(state.workspace.meta.startDate) + "</div>" +
       "<div class='print-metrics'>" + metrics.map(function metricHtml(item) {
@@ -2925,6 +3459,7 @@
       }).join("") + "</div>" +
       "<h2>Course forecast</h2><table><thead><tr><th>Course</th><th>Exam</th><th>Recall</th><th>Target</th></tr></thead><tbody>" + courseRows + "</tbody></table>" +
       advisorPrint +
+      calibrationPrint +
       podPrint +
       "<h2>Study blocks</h2><table><thead><tr><th>Date</th><th>Day</th><th>Focused plan</th></tr></thead><tbody>" + blockRows + "</tbody></table>";
   }
@@ -3151,6 +3686,21 @@
     if (elements.checkinDaySelect) {
       elements.checkinDaySelect.addEventListener("change", refreshCheckinPreview);
     }
+    if (elements.calibrationStartButton) {
+      elements.calibrationStartButton.addEventListener("click", handleCalibrationStart);
+    }
+    if (elements.applyCalibrationButton) {
+      elements.applyCalibrationButton.addEventListener("click", handleApplyCalibration);
+    }
+    if (elements.undoCalibrationButton) {
+      elements.undoCalibrationButton.addEventListener("click", handleUndoCalibration);
+    }
+    // Native Cmd+P / Ctrl+P fires beforeprint without passing through the Print brief
+    // button, so render the print brief (including the calibration summary) here to keep
+    // the native print path complete and compact.
+    window.addEventListener("beforeprint", function onBeforePrint() {
+      renderPrintBrief();
+    });
     elements.copyShareLinkButton.addEventListener("click", copyShareLink);
     elements.planShareBanner.addEventListener("click", handlePlanShareClick);
     window.addEventListener("hashchange", readPlanShareFromLocation);

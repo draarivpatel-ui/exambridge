@@ -917,7 +917,7 @@ test("Sol review: full-width CSV formula prefixes and Markdown brackets are neut
 test("Sol review: service worker only deletes its own older caches", async function () {
   const swCode = readFileSync(path.join(projectRoot, "sw.js"), "utf8");
   const currentName = /CACHE_PREFIX\s*=\s*"([^"]+)"/.exec(swCode)[1] + /CACHE_NAME\s*=\s*CACHE_PREFIX\s*\+\s*"([^"]+)"/.exec(swCode)[1];
-  equal(currentName, "exambridge-cache-v15", "core asset changes ship in a bumped service-worker cache");
+  equal(currentName, "exambridge-cache-v16", "core asset changes ship in a bumped service-worker cache");
   const listeners = {};
   const deleted = [];
   const fakeCaches = {
@@ -3461,10 +3461,10 @@ test("v15 regression: the check-in and heatmap HTML elements exist and are wired
   ok(/<button type="button" id="undo-missed-day-button"/.test(html), "undo is a real button");
 });
 
-test("v15 regression: the service worker cache is bumped to v15", function () {
+test("v16 regression: the service worker cache is bumped to v16", function () {
   const sw = readFileSync(path.join(projectRoot, "sw.js"), "utf8");
-  ok(/CACHE_PREFIX \+ "v15"/.test(sw), "sw.js cache name is exambridge-cache-v15");
-  ok(!/"v14"/.test(sw), "sw.js no longer references v14");
+  ok(/CACHE_PREFIX \+ "v16"/.test(sw), "sw.js cache name is exambridge-cache-v16");
+  ok(!/"v15"/.test(sw), "sw.js no longer references v15");
 });
 
 test("v15 regression: the check-in and heatmap styles keep narrow viewports and touch targets", function () {
@@ -3573,6 +3573,509 @@ test("v15: simulateMissedDay zero-remaining-capacity edge state is honest", func
   } else {
     ok(preview.edgeState.length > 0, "a non-ok result carries an edge state");
   }
+});
+
+// v16: Interactive Mastery Quick-Check & Live Forgetting-Curve Recalibrator
+
+test("v16: computeCalibrationBias classifies overconfident, calibrated, and underconfident exactly", function () {
+  const over = engine.computeCalibrationBias(0.9, 0.5);
+  equal(over.classification, "overconfident", "0.9 vs 0.5 is overconfident");
+  almost(over.bias, 0.4, 1e-9, "bias is exactly 0.4");
+  const under = engine.computeCalibrationBias(0.3, 0.7);
+  equal(under.classification, "underconfident", "0.3 vs 0.7 is underconfident");
+  almost(under.bias, -0.4, 1e-9, "bias is exactly -0.4");
+  const calHigh = engine.computeCalibrationBias(0.6, 0.5);
+  equal(calHigh.classification, "calibrated", "0.6 vs 0.5 is within the 0.10 threshold");
+  const calLow = engine.computeCalibrationBias(0.45, 0.5);
+  equal(calLow.classification, "calibrated", "0.45 vs 0.5 is within the 0.10 threshold");
+  const edgeOver = engine.computeCalibrationBias(0.61, 0.5);
+  equal(edgeOver.classification, "overconfident", "0.61 vs 0.5 crosses the +0.10 threshold");
+  const edgeUnder = engine.computeCalibrationBias(0.39, 0.5);
+  equal(edgeUnder.classification, "underconfident", "0.39 vs 0.5 crosses the -0.10 threshold");
+  const exact = engine.computeCalibrationBias(0.5, 0.5);
+  equal(exact.classification, "calibrated", "0.5 vs 0.5 is perfectly calibrated");
+  equal(exact.bias, 0, "zero bias for identical values");
+});
+
+test("v16: computeCalibrationBias rejects out-of-range inputs", function () {
+  throwsCounted(function () { engine.computeCalibrationBias(-0.1, 0.5); }, RangeError, "negative confidence rejected");
+  throwsCounted(function () { engine.computeCalibrationBias(1.1, 0.5); }, RangeError, "confidence above 1 rejected");
+  throwsCounted(function () { engine.computeCalibrationBias(0.5, -0.1); }, RangeError, "negative verified recall rejected");
+  throwsCounted(function () { engine.computeCalibrationBias(0.5, 1.1); }, RangeError, "verified recall above 1 rejected");
+  throwsCounted(function () { engine.computeCalibrationBias(NaN, 0.5); }, RangeError, "NaN confidence rejected");
+});
+
+test("v16: computeMasteryAdjustment lowers stability for overconfidence and raises it for underconfidence", function () {
+  const over = engine.computeMasteryAdjustment(2.0, 0.5);
+  ok(over.adjustedStability < over.currentStability, "overconfidence lowers stability");
+  almost(over.shift, -0.3, 1e-9, "shift is -0.5 * 0.6 = -0.3");
+  const under = engine.computeMasteryAdjustment(2.0, -0.5);
+  ok(under.adjustedStability > under.currentStability, "underconfidence raises stability");
+  almost(under.shift, 0.3, 1e-9, "shift is +0.5 * 0.6 = +0.3");
+  const cal = engine.computeMasteryAdjustment(2.0, 0.05);
+  ok(cal.adjustedStability < cal.currentStability, "small positive bias still lowers stability slightly");
+  ok(Math.abs(cal.delta) < 0.1, "small bias produces a small delta");
+});
+
+test("v16: computeMasteryAdjustment clamps strictly to engine stability bounds", function () {
+  // Extreme overconfidence must not push stability below MIN_STABILITY_DAYS.
+  const floor = engine.computeMasteryAdjustment(0.06, 1.0);
+  ok(floor.adjustedStability >= engine.MIN_STABILITY_DAYS, "stability never drops below MIN_STABILITY_DAYS");
+  equal(floor.clamped, true, "floor clamping is flagged");
+  // Extreme underconfidence must not push stability above the 120-day validation ceiling.
+  const ceiling = engine.computeMasteryAdjustment(119, -1.0);
+  ok(ceiling.adjustedStability <= 120, "stability never exceeds 120 days");
+  equal(ceiling.clamped, true, "ceiling clamping is flagged");
+  // The shift itself is capped at CALIBRATION_MAX_SHIFT.
+  const capped = engine.computeMasteryAdjustment(2.0, 1.0);
+  ok(Math.abs(capped.shift) <= engine.CALIBRATION_MAX_SHIFT + 1e-9, "shift is capped at CALIBRATION_MAX_SHIFT");
+  // Zero bias means zero change.
+  const zero = engine.computeMasteryAdjustment(2.0, 0);
+  equal(zero.adjustedStability, 2.0, "zero bias leaves stability unchanged");
+  equal(zero.delta, 0, "zero bias means zero delta");
+});
+
+test("v16: computeMasteryAdjustment rejects invalid inputs", function () {
+  throwsCounted(function () { engine.computeMasteryAdjustment(0, 0.5); }, RangeError, "zero stability rejected");
+  throwsCounted(function () { engine.computeMasteryAdjustment(-1, 0.5); }, RangeError, "negative stability rejected");
+  throwsCounted(function () { engine.computeMasteryAdjustment(2.0, 1.5); }, RangeError, "bias above 1 rejected");
+  throwsCounted(function () { engine.computeMasteryAdjustment(2.0, -1.5); }, RangeError, "bias below -1 rejected");
+});
+
+test("v16: CALIBRATION_CHECKS covers every default preset course with exactly 3 checks each", function () {
+  const presetIds = ["ap_finals_crunch", "stem_midterms", "student_athlete", "commuter_part_time", "study_pod_four", "sleep_first_recovery"];
+  presetIds.forEach(function checkPreset(presetId) {
+    const workspace = presets.getPreset(presetId);
+    workspace.courses.forEach(function checkCourse(course) {
+      const checks = engine.CALIBRATION_CHECKS[course.id];
+      ok(Array.isArray(checks), "preset " + presetId + " course " + course.id + " has built-in checks");
+      equal(checks.length, 3, "course " + course.id + " has exactly 3 checks");
+      checks.forEach(function checkShape(check, index) {
+        ok(typeof check.prompt === "string" && check.prompt.length > 0, "check " + index + " has a prompt");
+        equal(check.options.length, 4, "check " + index + " has 4 options");
+        ok(Number.isInteger(check.answerIndex) && check.answerIndex >= 0 && check.answerIndex < 4, "check " + index + " has a valid answer index");
+        ok(check.weight >= 1 && check.weight <= 3, "check " + index + " has a weight in 1..3");
+      });
+    });
+  });
+});
+
+test("v16: scoreConceptChecks computes the weighted fraction correct deterministically", function () {
+  // All correct on calc: weights 1+2+2=5, all earned, verified recall = 1.0.
+  const allCorrect = engine.scoreConceptChecks("calc", [1, 0, 0]);
+  equal(allCorrect.verifiedRecall, 1, "all correct yields verified recall 1.0");
+  equal(allCorrect.correctCount, 3, "all three correct");
+  // All wrong on calc.
+  const allWrong = engine.scoreConceptChecks("calc", [0, 1, 1]);
+  equal(allWrong.verifiedRecall, 0, "all wrong yields verified recall 0.0");
+  equal(allWrong.correctCount, 0, "zero correct");
+  // Only the weight-1 question correct: 1/5 = 0.2.
+  const onlyFirst = engine.scoreConceptChecks("calc", [1, 1, 1]);
+  almost(onlyFirst.verifiedRecall, 0.2, 1e-9, "only weight-1 correct yields 0.2");
+  // Determinism: same answers always produce the same score.
+  const repeat = engine.scoreConceptChecks("calc", [1, 0, 0]);
+  equal(repeat.verifiedRecall, allCorrect.verifiedRecall, "repeated scoring is identical");
+});
+
+test("v16: scoreConceptChecks rejects malformed answers", function () {
+  throwsCounted(function () { engine.scoreConceptChecks("calc", [1, 0]); }, RangeError, "wrong answer count rejected");
+  throwsCounted(function () { engine.scoreConceptChecks("calc", [1, 0, 4]); }, RangeError, "out-of-range option index rejected");
+  throwsCounted(function () { engine.scoreConceptChecks("calc", [1, 0, -1]); }, RangeError, "negative option index rejected");
+  throwsCounted(function () { engine.scoreConceptChecks("nonexistent_course", [0, 0, 0]); }, RangeError, "unknown course rejected");
+});
+
+test("v16: listCalibrationCourses flags built-in vs custom subjects", function () {
+  const workspace = presets.getPreset("study_pod_four");
+  const courses = engine.listCalibrationCourses(workspace);
+  equal(courses.length, 4, "study_pod_four has 4 courses");
+  courses.forEach(function checkCourse(course) {
+    equal(course.hasBuiltinChecks, true, course.courseId + " has built-in checks");
+    equal(course.checkCount, 3, course.courseId + " has 3 checks");
+    ok(course.topics.length > 0, course.courseId + " lists topics");
+  });
+  // A custom course (unknown id) falls back to self-rated.
+  const custom = JSON.parse(JSON.stringify(workspace));
+  custom.courses[0].id = "my_custom_course";
+  const normalized = engine.normalizeWorkspace(custom);
+  const customCourses = engine.listCalibrationCourses(normalized);
+  const customEntry = customCourses.find(function findCustom(c) { return c.courseId === "my_custom_course"; });
+  equal(customEntry.hasBuiltinChecks, false, "custom course id has no built-in checks");
+  equal(customEntry.checkCount, 0, "custom course has zero built-in checks");
+});
+
+test("v16: buildCalibrationSession returns checks and topics for a default subject", function () {
+  const workspace = presets.getPreset("study_pod_four");
+  const session = engine.buildCalibrationSession(workspace, "calc");
+  equal(session.courseId, "calc", "session targets calc");
+  equal(session.hasBuiltinChecks, true, "calc has built-in checks");
+  equal(session.checks.length, 3, "session has 3 checks");
+  equal(session.topics.length, 3, "calc has 3 topics");
+  session.checks.forEach(function checkPublic(check) {
+    ok(typeof check.prompt === "string", "public check exposes prompt");
+    equal(check.options.length, 4, "public check exposes 4 options");
+    ok(!("answerIndex" in check), "public check hides the answer index");
+  });
+  throwsCounted(function () { engine.buildCalibrationSession(workspace, "nonexistent"); }, RangeError, "unknown course id rejected");
+});
+
+test("v16: scoreCalibration produces per-topic bias, classification, and bounded adjustments", function () {
+  const workspace = presets.getPreset("study_pod_four");
+  const responses = {
+    conceptAnswers: [1, 0, 0],
+    topicConfidence: { calc_limits: 0.95, calc_integrals: 0.30, calc_series: 0.55 }
+  };
+  const scored = engine.scoreCalibration(workspace, "calc", responses);
+  equal(scored.courseId, "calc", "scored targets calc");
+  equal(scored.verifiedRecall, 1, "all-correct concept checks yield verified recall 1.0");
+  equal(scored.verifiedSource, "builtin_concept_checks", "verified source is built-in checks");
+  equal(scored.topicResults.length, 3, "three topic results");
+  // calc_limits: confidence 0.95 vs verified 1.0 -> bias -0.05 -> calibrated
+  const limits = scored.topicResults.find(function find(t) { return t.topicId === "calc_limits"; });
+  equal(limits.classification, "calibrated", "0.95 vs 1.0 is calibrated");
+  // calc_integrals: confidence 0.30 vs verified 1.0 -> bias -0.70 -> underconfident
+  const integrals = scored.topicResults.find(function find(t) { return t.topicId === "calc_integrals"; });
+  equal(integrals.classification, "underconfident", "0.30 vs 1.0 is underconfident");
+  ok(integrals.adjustedStability > integrals.currentStability, "underconfident topic gets a stability raise");
+  // Every adjusted stability stays within engine bounds.
+  scored.topicResults.forEach(function checkBounds(result) {
+    ok(result.adjustedStability >= engine.MIN_STABILITY_DAYS, result.topicId + " stays above MIN_STABILITY_DAYS");
+    ok(result.adjustedStability <= 120, result.topicId + " stays at or below 120");
+  });
+});
+
+test("v16: scoreCalibration falls back to selfQuizScore for custom exams", function () {
+  const workspace = presets.getPreset("study_pod_four");
+  const custom = JSON.parse(JSON.stringify(workspace));
+  custom.courses[0].id = "my_custom_course";
+  const normalized = engine.normalizeWorkspace(custom);
+  const customCourse = normalized.courses.find(function find(c) { return c.id === "my_custom_course"; });
+  const topicConfidence = {};
+  customCourse.topics.forEach(function seedConfidence(topic) { topicConfidence[topic.id] = 0.8; });
+  const scored = engine.scoreCalibration(normalized, "my_custom_course", {
+    selfQuizScore: 0.6,
+    topicConfidence
+  });
+  equal(scored.verifiedSource, "self_rated_quiz", "custom exam uses self-rated quiz fallback");
+  equal(scored.verifiedRecall, 0.6, "verified recall equals the self-rated quiz score");
+  equal(scored.hasBuiltinChecks, false, "custom exam has no built-in checks");
+  // Confidence 0.8 vs verified 0.6 -> bias +0.2 -> overconfident.
+  scored.topicResults.forEach(function checkOver(result) {
+    equal(result.classification, "overconfident", result.topicId + " is overconfident at 0.8 vs 0.6");
+    ok(result.adjustedStability < result.currentStability, result.topicId + " stability lowered");
+  });
+});
+
+test("v16: scoreCalibration rejects missing or invalid responses", function () {
+  const workspace = presets.getPreset("study_pod_four");
+  throwsCounted(function () {
+    engine.scoreCalibration(workspace, "calc", { conceptAnswers: [1, 0, 0], topicConfidence: { calc_limits: 0.5 } });
+  }, RangeError, "missing topic confidence rejected");
+  throwsCounted(function () {
+    engine.scoreCalibration(workspace, "calc", { conceptAnswers: [1, 0, 0], topicConfidence: { calc_limits: 1.5, calc_integrals: 0.5, calc_series: 0.5 } });
+  }, RangeError, "confidence above 1 rejected");
+  throwsCounted(function () {
+    engine.scoreCalibration(workspace, "calc", { topicConfidence: { calc_limits: 0.5, calc_integrals: 0.5, calc_series: 0.5 } });
+  }, RangeError, "missing concept answers rejected for default subject");
+});
+
+test("v16: simulateCalibration runs the real optimizer and returns exact before/after deltas", function () {
+  const workspace = presets.getPreset("study_pod_four");
+  const responses = {
+    conceptAnswers: [0, 1, 1],
+    topicConfidence: { calc_limits: 0.95, calc_integrals: 0.90, calc_series: 0.85 }
+  };
+  const result = engine.simulateCalibration(workspace, "calc", responses, "spaced_optimal");
+  equal(result.ok, true, "simulation succeeds");
+  equal(result.strategy, "spaced_optimal", "strategy is recorded");
+  // Before matches a direct scheduleWorkspace call on the same workspace.
+  const directBefore = engine.scheduleWorkspace(workspace, "spaced_optimal");
+  equal(result.before.examRecallPercent, engine.round(directBefore.metrics.examRecallPercent, 1), "before recall matches direct optimizer output");
+  equal(result.before.totalMinutes, directBefore.metrics.totalMinutes, "before minutes match direct optimizer output");
+  // After matches a direct scheduleWorkspace call on the calibrated workspace.
+  const directAfter = engine.scheduleWorkspace(result.calibratedWorkspace, "spaced_optimal");
+  equal(result.after.examRecallPercent, engine.round(directAfter.metrics.examRecallPercent, 1), "after recall matches direct optimizer output on calibrated workspace");
+  // Deltas are the exact difference.
+  almost(result.deltas.examRecallPercent, engine.round(result.after.examRecallPercent - result.before.examRecallPercent, 1), 1e-9, "delta is the exact before/after difference");
+  // Per-course recall rows exist for every course.
+  equal(result.perCourseRecall.length, workspace.courses.length, "per-course recall covers every course");
+});
+
+test("v16: simulateCalibration is deterministic across repeated runs", function () {
+  const workspace = presets.getPreset("study_pod_four");
+  const responses = {
+    conceptAnswers: [1, 0, 0],
+    topicConfidence: { calc_limits: 0.4, calc_integrals: 0.9, calc_series: 0.7 }
+  };
+  const first = engine.simulateCalibration(workspace, "calc", responses, "spaced_optimal");
+  const second = engine.simulateCalibration(workspace, "calc", responses, "spaced_optimal");
+  equal(first.before.examRecallPercent, second.before.examRecallPercent, "before recall is deterministic");
+  equal(first.after.examRecallPercent, second.after.examRecallPercent, "after recall is deterministic");
+  equal(first.deltas.examRecallPercent, second.deltas.examRecallPercent, "delta is deterministic");
+  deepEqual(first.scored.topicResults.map(function pick(t) { return t.adjustedStability; }), second.scored.topicResults.map(function pick(t) { return t.adjustedStability; }), "adjusted stabilities are deterministic");
+  deepEqual(first.reallocation.courses, second.reallocation.courses, "reallocation is deterministic");
+});
+
+test("v16: simulateCalibration preserves the sleep-guard invariant", function () {
+  const presetIds = ["ap_finals_crunch", "stem_midterms", "student_athlete", "commuter_part_time", "study_pod_four", "sleep_first_recovery"];
+  presetIds.forEach(function checkPreset(presetId) {
+    const workspace = presets.getPreset(presetId);
+    const course = workspace.courses[0];
+    const topicConfidence = {};
+    course.topics.forEach(function seed(t) { topicConfidence[t.id] = 0.9; });
+    const responses = { conceptAnswers: [0, 0, 0], topicConfidence };
+    const result = engine.simulateCalibration(workspace, course.id, responses, "spaced_optimal");
+    equal(result.invariants.sleepGuardHolds, true, presetId + ": sleep guard holds after calibration");
+    // Verify directly: every block ends by the sleep cutoff and starts at/after morning.
+    const cutoff = engine.sleepCutoffHour(result.calibratedWorkspace.settings);
+    const after = engine.scheduleWorkspace(result.calibratedWorkspace, "spaced_optimal");
+    after.blocks.forEach(function checkBlock(block) {
+      ok(block.endMin <= Math.round(cutoff * 60) + 1e-9, presetId + ": block ends by sleep cutoff");
+    });
+  });
+});
+
+test("v16: simulateCalibration preserves the zero-clash invariant", function () {
+  const presetIds = ["ap_finals_crunch", "stem_midterms", "student_athlete", "commuter_part_time", "study_pod_four", "sleep_first_recovery"];
+  presetIds.forEach(function checkPreset(presetId) {
+    const workspace = presets.getPreset(presetId);
+    const course = workspace.courses[0];
+    const topicConfidence = {};
+    course.topics.forEach(function seed(t) { topicConfidence[t.id] = 0.2; });
+    const responses = { conceptAnswers: [1, 1, 1], topicConfidence };
+    const result = engine.simulateCalibration(workspace, course.id, responses, "spaced_optimal");
+    equal(result.invariants.zeroClashHolds, true, presetId + ": zero clash holds after calibration");
+    // Verify directly: no two blocks on the same day overlap.
+    const after = engine.scheduleWorkspace(result.calibratedWorkspace, "spaced_optimal");
+    const byDay = new Map();
+    after.blocks.forEach(function group(block) {
+      if (!byDay.has(block.day)) { byDay.set(block.day, []); }
+      byDay.get(block.day).push(block);
+    });
+    byDay.forEach(function checkDay(blocks, day) {
+      const sorted = blocks.slice().sort(function byStart(a, b) { return a.startMin - b.startMin; });
+      for (let i = 1; i < sorted.length; i += 1) {
+        ok(sorted[i].startMin >= sorted[i - 1].endMin - 1e-9, presetId + " day " + day + ": no overlap between blocks " + (i - 1) + " and " + i);
+      }
+    });
+  });
+});
+
+test("v16: simulateCalibration exact undo restores the original workspace bit-for-bit", function () {
+  const workspace = presets.getPreset("study_pod_four");
+  const normalized = engine.normalizeWorkspace(workspace);
+  const originalJSON = engine.canonicalJSONStringify(normalized);
+  const responses = {
+    conceptAnswers: [1, 0, 0],
+    topicConfidence: { calc_limits: 0.3, calc_integrals: 0.95, calc_series: 0.5 }
+  };
+  const result = engine.simulateCalibration(normalized, "calc", responses, "spaced_optimal");
+  // The calibrated workspace differs from the original.
+  const calibratedJSON = engine.canonicalJSONStringify(result.calibratedWorkspace);
+  ok(calibratedJSON !== originalJSON, "calibrated workspace differs from the original");
+  // The preCalibrationWorkspace snapshot is bit-for-bit identical to the original.
+  const snapshotJSON = engine.canonicalJSONStringify(result.preCalibrationWorkspace);
+  equal(snapshotJSON, originalJSON, "preCalibrationWorkspace restores the original bit-for-bit");
+  // Re-scheduling the snapshot reproduces the original schedule exactly.
+  const originalSchedule = engine.scheduleWorkspace(normalized, "spaced_optimal");
+  const restoredSchedule = engine.scheduleWorkspace(result.preCalibrationWorkspace, "spaced_optimal");
+  equal(restoredSchedule.metrics.examRecallPercent, originalSchedule.metrics.examRecallPercent, "restored schedule recall matches");
+  equal(restoredSchedule.metrics.totalMinutes, originalSchedule.metrics.totalMinutes, "restored schedule minutes match");
+  deepEqual(restoredSchedule.blocks.map(function pick(b) { return [b.day, b.startMin, b.courseId, b.topicId]; }), originalSchedule.blocks.map(function pick(b) { return [b.day, b.startMin, b.courseId, b.topicId]; }), "restored blocks are identical");
+});
+
+test("v16: simulateCalibration reallocation reports hours freed and absorbed per course", function () {
+  const workspace = presets.getPreset("study_pod_four");
+  const responses = {
+    conceptAnswers: [1, 0, 0],
+    topicConfidence: { calc_limits: 0.2, calc_integrals: 0.95, calc_series: 0.9 }
+  };
+  const result = engine.simulateCalibration(workspace, "calc", responses, "spaced_optimal");
+  ok(result.reallocation, "reallocation is present");
+  equal(result.reallocation.courses.length, workspace.courses.length, "reallocation covers every course");
+  // freed + absorbed accounting: freed is the sum of negative deltas, absorbed is the sum of positive deltas.
+  const manualFreed = result.reallocation.courses.reduce(function sum(s, c) { return s + Math.max(0, -c.deltaMinutes); }, 0);
+  const manualAbsorbed = result.reallocation.courses.reduce(function sum(s, c) { return s + Math.max(0, c.deltaMinutes); }, 0);
+  equal(result.reallocation.freedMinutes, manualFreed, "freed minutes match manual sum");
+  equal(result.reallocation.absorbedMinutes, manualAbsorbed, "absorbed minutes match manual sum");
+  // Net minutes equals the total delta.
+  equal(result.reallocation.netMinutes, result.after.totalMinutes - result.before.totalMinutes, "net minutes equal the total delta");
+  result.reallocation.courses.forEach(function checkCourse(course) {
+    equal(course.deltaMinutes, course.afterMinutes - course.beforeMinutes, course.courseId + ": delta is after minus before");
+  });
+});
+
+test("v16: simulateCalibration works across all three strategies", function () {
+  const workspace = presets.getPreset("study_pod_four");
+  const responses = {
+    conceptAnswers: [1, 0, 0],
+    topicConfidence: { calc_limits: 0.5, calc_integrals: 0.5, calc_series: 0.5 }
+  };
+  ["spaced_optimal", "cram_last_minute", "equal_time"].forEach(function checkStrategy(strategy) {
+    const result = engine.simulateCalibration(workspace, "calc", responses, strategy);
+    equal(result.ok, true, strategy + ": simulation succeeds");
+    equal(result.strategy, strategy, strategy + ": strategy recorded");
+    equal(result.invariants.sleepGuardHolds, true, strategy + ": sleep guard holds");
+    equal(result.invariants.zeroClashHolds, true, strategy + ": zero clash holds");
+  });
+});
+
+test("v16: simulateCalibration rejects an invalid strategy", function () {
+  const workspace = presets.getPreset("study_pod_four");
+  const responses = { conceptAnswers: [1, 0, 0], topicConfidence: { calc_limits: 0.5, calc_integrals: 0.5, calc_series: 0.5 } };
+  throwsCounted(function () {
+    engine.simulateCalibration(workspace, "calc", responses, "bogus_strategy");
+  }, RangeError, "invalid strategy rejected");
+});
+
+test("v16: applyCalibration returns the calibrated workspace and full proof", function () {
+  const workspace = presets.getPreset("study_pod_four");
+  const responses = {
+    conceptAnswers: [1, 0, 0],
+    topicConfidence: { calc_limits: 0.4, calc_integrals: 0.9, calc_series: 0.6 }
+  };
+  const applied = engine.applyCalibration(workspace, "calc", responses, "spaced_optimal");
+  equal(applied.ok, true, "apply succeeds");
+  ok(applied.workspace, "apply returns a workspace");
+  ok(applied.preCalibrationWorkspace, "apply returns the pre-calibration snapshot");
+  ok(applied.scored, "apply returns the scored calibration");
+  ok(applied.before && applied.after, "apply returns before/after summaries");
+  ok(applied.deltas, "apply returns deltas");
+  ok(applied.invariants, "apply returns invariant proof");
+  // The returned workspace passes validation.
+  const validation = engine.validateWorkspace(applied.workspace);
+  equal(validation.valid, true, "calibrated workspace passes validation");
+  // applyCalibration matches simulateCalibration on the same inputs.
+  const simulated = engine.simulateCalibration(workspace, "calc", responses, "spaced_optimal");
+  equal(engine.canonicalJSONStringify(applied.workspace), engine.canonicalJSONStringify(simulated.calibratedWorkspace), "apply and simulate produce identical workspaces");
+});
+
+test("v16: simulateCalibration works across all default preset courses", function () {
+  const presetIds = ["ap_finals_crunch", "stem_midterms", "student_athlete", "commuter_part_time", "study_pod_four", "sleep_first_recovery"];
+  presetIds.forEach(function checkPreset(presetId) {
+    const workspace = presets.getPreset(presetId);
+    workspace.courses.forEach(function checkCourse(course) {
+      const topicConfidence = {};
+      course.topics.forEach(function seed(t, index) { topicConfidence[t.id] = 0.3 + index * 0.2; });
+      const responses = { conceptAnswers: [1, 0, 0], topicConfidence };
+      const result = engine.simulateCalibration(workspace, course.id, responses, "spaced_optimal");
+      equal(result.ok, true, presetId + "/" + course.id + ": simulation succeeds");
+      equal(result.invariants.sleepGuardHolds, true, presetId + "/" + course.id + ": sleep guard holds");
+      equal(result.invariants.zeroClashHolds, true, presetId + "/" + course.id + ": zero clash holds");
+      result.scored.topicResults.forEach(function checkBounds(topic) {
+        ok(topic.adjustedStability >= engine.MIN_STABILITY_DAYS, presetId + "/" + course.id + "/" + topic.topicId + ": above floor");
+        ok(topic.adjustedStability <= 120, presetId + "/" + course.id + "/" + topic.topicId + ": below ceiling");
+      });
+    });
+  });
+});
+
+test("v16: simulateCalibration does not mutate the input workspace", function () {
+  const workspace = presets.getPreset("study_pod_four");
+  const normalized = engine.normalizeWorkspace(workspace);
+  const beforeJSON = engine.canonicalJSONStringify(normalized);
+  const responses = {
+    conceptAnswers: [1, 0, 0],
+    topicConfidence: { calc_limits: 0.1, calc_integrals: 0.99, calc_series: 0.5 }
+  };
+  engine.simulateCalibration(normalized, "calc", responses, "spaced_optimal");
+  const afterJSON = engine.canonicalJSONStringify(normalized);
+  equal(afterJSON, beforeJSON, "input workspace is never mutated by simulateCalibration");
+});
+
+test("v16 regression: the calibration panel HTML elements exist and are wired", function () {
+  const html = readFileSync(path.join(projectRoot, "index.html"), "utf8");
+  const appSource = readFileSync(path.join(projectRoot, "src", "app.js"), "utf8");
+  // HTML elements exist with accessible names.
+  ok(/aria-labelledby="calibration-title"/.test(html), "the calibration panel has an accessible name");
+  ok(/id="calibration-title"/.test(html), "the calibration title element exists");
+  ok(/id="calibration-course-select"/.test(html), "the course select exists");
+  ok(/id="calibration-start-button"/.test(html), "the start button exists");
+  ok(/id="calibration-body"/.test(html), "the calibration body exists");
+  ok(/id="calibration-strip"/.test(html), "the calibration strip exists");
+  ok(/id="calibration-deltas"/.test(html), "the calibration deltas exist");
+  ok(/id="apply-calibration-button"/.test(html), "the apply button exists");
+  ok(/id="undo-calibration-button"/.test(html), "the undo button exists");
+  ok(/id="calibration-status"/.test(html), "the status line exists");
+  // Engine exports exist.
+  ok(typeof engine.computeCalibrationBias === "function", "computeCalibrationBias is exported");
+  ok(typeof engine.computeMasteryAdjustment === "function", "computeMasteryAdjustment is exported");
+  ok(typeof engine.listCalibrationCourses === "function", "listCalibrationCourses is exported");
+  ok(typeof engine.buildCalibrationSession === "function", "buildCalibrationSession is exported");
+  ok(typeof engine.scoreConceptChecks === "function", "scoreConceptChecks is exported");
+  ok(typeof engine.scoreCalibration === "function", "scoreCalibration is exported");
+  ok(typeof engine.simulateCalibration === "function", "simulateCalibration is exported");
+  ok(typeof engine.applyCalibration === "function", "applyCalibration is exported");
+  ok(Array.isArray(engine.CALIBRATION_CLASSIFICATIONS), "CALIBRATION_CLASSIFICATIONS is exported");
+  ok(engine.CALIBRATION_CHECKS && typeof engine.CALIBRATION_CHECKS === "object", "CALIBRATION_CHECKS is exported");
+  // App source references the new element ids.
+  ok(appSource.includes("calibration-course-select"), "app.js references the course select");
+  ok(appSource.includes("calibration-start-button"), "app.js references the start button");
+  ok(appSource.includes("calibration-body"), "app.js references the body");
+  ok(appSource.includes("calibration-strip"), "app.js references the strip");
+  ok(appSource.includes("calibration-deltas"), "app.js references the deltas");
+  ok(appSource.includes("apply-calibration-button"), "app.js references the apply button");
+  ok(appSource.includes("undo-calibration-button"), "app.js references the undo button");
+  ok(appSource.includes("calibration-status"), "app.js references the status");
+  // App source defines the new functions.
+  ok(appSource.includes("function renderCalibrationPanel"), "app.js defines renderCalibrationPanel");
+  ok(appSource.includes("function renderCalibrationForm"), "app.js defines renderCalibrationForm");
+  ok(appSource.includes("function renderCalibrationStrip"), "app.js defines renderCalibrationStrip");
+  ok(appSource.includes("function renderCalibrationDeltas"), "app.js defines renderCalibrationDeltas");
+  ok(appSource.includes("function handleCalibrationStart"), "app.js defines handleCalibrationStart");
+  ok(appSource.includes("function handleCalibrationScore"), "app.js defines handleCalibrationScore");
+  ok(appSource.includes("function handleApplyCalibration"), "app.js defines handleApplyCalibration");
+  ok(appSource.includes("function handleUndoCalibration"), "app.js defines handleUndoCalibration");
+  ok(appSource.includes("function populateCalibrationCourseSelect"), "app.js defines populateCalibrationCourseSelect");
+  // The recompute pipeline calls the new render function.
+  ok(appSource.includes("renderCalibrationPanel();"), "recompute calls renderCalibrationPanel");
+  // Event handlers are attached.
+  ok(appSource.includes('calibrationStartButton.addEventListener("click", handleCalibrationStart)'), "start button handler attached");
+  ok(appSource.includes('applyCalibrationButton.addEventListener("click", handleApplyCalibration)'), "apply button handler attached");
+  ok(appSource.includes('undoCalibrationButton.addEventListener("click", handleUndoCalibration)'), "undo button handler attached");
+  // beforeprint listener exists for native Cmd+P.
+  ok(appSource.includes('beforeprint'), "app.js registers a beforeprint listener");
+  // The calibration strip uses safe DOM (createElementNS via svgEl), never innerHTML with dynamic data.
+  ok(appSource.includes("function renderCalibrationStrip"), "renderCalibrationStrip exists");
+  const stripMatch = /function renderCalibrationStrip\([\s\S]*?\n  \}/.exec(appSource);
+  ok(stripMatch, "renderCalibrationStrip body is extractable");
+  if (stripMatch) {
+    ok(stripMatch[0].includes("svgEl("), "the strip builds SVG through svgEl (createElementNS)");
+    ok(!/innerHTML\s*=/.test(stripMatch[0]), "the strip never assigns innerHTML");
+  }
+});
+
+test("v16 regression: the calibration panel styles keep narrow viewports, touch targets, and print rules", function () {
+  const css = readFileSync(path.join(projectRoot, "styles.css"), "utf8");
+  ok(/\.calibration-panel\s*\{/.test(css), "calibration panel rule exists");
+  ok(/\.calibration-controls\s*\{/.test(css), "calibration controls rule exists");
+  ok(/\.calibration-strip\s*\{/.test(css), "calibration strip rule exists");
+  ok(/\.calibration-strip svg\s*\{/.test(css), "calibration strip svg rule exists");
+  ok(/\.calibration-delta-row\s*\{/.test(css), "calibration delta row rule exists");
+  ok(/\.calibration-classification-badge\s*\{/.test(css), "calibration classification badge rule exists");
+  ok(/\.calibration-check-option\s*\{[\s\S]*?min-height:\s*44px/.test(css), "calibration check options keep 44px touch targets");
+  ok(/\.calibration-topic-row input\[type="range"\]\s*\{[\s\S]*?height:\s*44px/.test(css), "calibration topic sliders keep 44px height");
+  // Narrow-viewport media query stacks the calibration controls.
+  ok(/@media \(max-width: 780px\)\s*\{[\s\S]*?\.calibration-controls\s*\{[\s\S]*?flex-direction:\s*column/.test(css), "narrow viewports stack calibration controls");
+  // Print rules include the calibration badge.
+  ok(/@media print\s*\{[\s\S]*?print-calibration-badge/.test(css), "print rules include the calibration badge");
+});
+
+test("v16 regression: zero unsafe innerHTML in the calibration strip renderer", function () {
+  const appSource = readFileSync(path.join(projectRoot, "src", "app.js"), "utf8");
+  // Extract every function that touches the calibration strip or deltas and confirm the
+  // SVG-building path uses createElementNS (via svgEl) and textContent, never innerHTML
+  // with dynamic data.
+  const svgFunctions = ["renderCalibrationStrip", "clearCalibrationStrip"];
+  svgFunctions.forEach(function checkFunction(name) {
+    const match = new RegExp("function " + name + "\\([\\s\\S]*?\\n  \\}").exec(appSource);
+    ok(match, name + " is defined");
+    if (match) {
+      ok(!/innerHTML\s*=\s*[^"']/.test(match[0]), name + " never assigns innerHTML with dynamic data");
+    }
+  });
+  // The svgEl helper uses createElementNS.
+  const svgElMatch = /function svgEl\([\s\S]*?\n  \}/.exec(appSource);
+  ok(svgElMatch && svgElMatch[0].includes("createElementNS"), "svgEl uses createElementNS");
 });
 
 after(function printAssertionCount() {

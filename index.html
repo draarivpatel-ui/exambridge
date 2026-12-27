@@ -181,6 +181,30 @@
       <div id="heatmap-legend" class="heatmap-legend" aria-hidden="true"></div>
     </section>
 
+    <section class="paper-card calibration-panel" aria-labelledby="calibration-title">
+      <div class="section-heading-row">
+        <h2 id="calibration-title">Prove Your Readiness</h2>
+        <span class="canvas-hint">Quick-check your calibration, then recalibrate the plan</span>
+      </div>
+      <div class="calibration-controls">
+        <label class="field-control calibration-course-field">
+          <span>Exam subject</span>
+          <select id="calibration-course-select"></select>
+        </label>
+        <button type="button" class="primary-button" id="calibration-start-button">Start Quick-Check</button>
+      </div>
+      <div id="calibration-body" class="calibration-body" aria-live="polite">
+        <p class="calibration-empty">Pick an exam subject and start the quick-check to compare your confidence against verified recall. Nothing changes until you apply the calibration.</p>
+      </div>
+      <div id="calibration-strip" class="calibration-strip" role="img" aria-label="Confidence vs verified recall calibration strip"></div>
+      <div id="calibration-deltas" class="calibration-deltas" aria-live="polite"></div>
+      <div class="action-row compact-actions">
+        <button type="button" class="primary-button" id="apply-calibration-button" disabled>Apply Calibration</button>
+        <button type="button" id="undo-calibration-button" disabled>Exact Undo</button>
+      </div>
+      <p id="calibration-status" class="copy-status" role="status"></p>
+    </section>
+
     <div id="storage-warning" class="storage-warning" role="status" hidden></div>
     <div id="validation-panel" class="validation-panel" hidden></div>
 
