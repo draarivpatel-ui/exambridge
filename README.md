@@ -2,7 +2,7 @@
 
 - Live Demo: https://aariv.xyz/exambridge/
 - Public Repo: https://github.com/draarivpatel-ui/exambridge
-- Demo Video: https://youtu.be/vRwnufrRVAE
+- Demo Video: https://youtu.be/Ey4ijhk3rjM
 
 ExamBridge is an original, offline-first finals-week planner built for Cosmo Hacks 2026 and the Tech for Student and Community Life theme. It combines three student-centered tools in one warm campus notebook interface:
 
