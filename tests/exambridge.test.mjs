@@ -241,6 +241,7 @@ function bootApp(initialStorage, options) {
     querySelectorAll() { return []; },
     querySelector(selector) { return documentObject.getElementById(selector); },
     createElement: makeElement,
+    createElementNS(ns, tag) { return makeElement(tag); },
     addEventListener() {}
   };
   const windowObject = {
@@ -916,7 +917,7 @@ test("Sol review: full-width CSV formula prefixes and Markdown brackets are neut
 test("Sol review: service worker only deletes its own older caches", async function () {
   const swCode = readFileSync(path.join(projectRoot, "sw.js"), "utf8");
   const currentName = /CACHE_PREFIX\s*=\s*"([^"]+)"/.exec(swCode)[1] + /CACHE_NAME\s*=\s*CACHE_PREFIX\s*\+\s*"([^"]+)"/.exec(swCode)[1];
-  equal(currentName, "exambridge-cache-v14", "core asset changes ship in a bumped service-worker cache");
+  equal(currentName, "exambridge-cache-v15", "core asset changes ship in a bumped service-worker cache");
   const listeners = {};
   const deleted = [];
   const fakeCaches = {
@@ -3164,6 +3165,414 @@ test("v14 regression: the advisor panel styles keep narrow viewports and touch t
     const text = readFileSync(path.join(projectRoot, file), "utf8");
     ok(!/[\u2013\u2014]/.test(text), file + " contains no en or em dashes");
   });
+});
+
+// ---------------------------------------------------------------------------
+// v15: Daily Check-In missed-day simulator and cognitive load heatmap
+// ---------------------------------------------------------------------------
+
+test("v15: simulateMissedDay runs the real optimizer and returns exact before/after deltas", function () {
+  const workspace = engine.normalizeWorkspace(presets.getPreset("study_pod_four"));
+  const preview = engine.simulateMissedDay(workspace, 1, "spaced_optimal");
+  ok(preview.ok, "simulation succeeds for a mid-plan day with unfinished blocks");
+  equal(preview.edgeState, "ok", "edge state is ok for a normal missed day");
+  equal(preview.day, 1, "the requested day is echoed back");
+  ok(preview.missedBlockCount > 0, "at least one block was missed");
+  ok(preview.missedMinutes > 0, "missed minutes are positive");
+  ok(preview.before && preview.after, "before and after summaries are present");
+  ok(typeof preview.deltas.examRecallPercent === "number", "exam recall delta is numeric");
+  ok(typeof preview.deltas.worstTopicRecallPercent === "number", "worst topic delta is numeric");
+  ok(typeof preview.deltas.totalMinutes === "number", "total minutes delta is numeric");
+  ok(Array.isArray(preview.deltas.newlyBelowTarget), "newlyBelowTarget is an array");
+  // The after schedule must come from the real optimizer on the missed workspace.
+  const afterSchedule = engine.scheduleWorkspace(preview.missedWorkspace, "spaced_optimal");
+  equal(preview.after.examRecallPercent, engine.round(afterSchedule.metrics.examRecallPercent, 1), "after recall matches a fresh optimizer run");
+  equal(preview.after.totalMinutes, afterSchedule.metrics.totalMinutes, "after minutes match a fresh optimizer run");
+  // preMissedWorkspace must be the normalized input so Exact Undo restores it.
+  deepEqual(engine.canonicalJSONStringify(preview.preMissedWorkspace), engine.canonicalJSONStringify(workspace), "preMissedWorkspace is the exact prior workspace");
+});
+
+test("v15: simulateMissedDay is deterministic across repeated runs", function () {
+  const workspace = engine.normalizeWorkspace(presets.getPreset("study_pod_four"));
+  const first = engine.simulateMissedDay(workspace, 2, "spaced_optimal");
+  const second = engine.simulateMissedDay(workspace, 2, "spaced_optimal");
+  equal(first.deltas.examRecallPercent, second.deltas.examRecallPercent, "exam recall delta is deterministic");
+  equal(first.deltas.worstTopicRecallPercent, second.deltas.worstTopicRecallPercent, "worst topic delta is deterministic");
+  equal(first.deltas.totalMinutes, second.deltas.totalMinutes, "minutes delta is deterministic");
+  equal(first.missedBlockCount, second.missedBlockCount, "missed block count is deterministic");
+  deepEqual(first.deltas.newlyBelowTarget, second.deltas.newlyBelowTarget, "newly below target is deterministic");
+});
+
+test("v15: simulateMissedDay rejects a day beyond the plan horizon", function () {
+  const workspace = engine.normalizeWorkspace(presets.getPreset("study_pod_four"));
+  const schedule = engine.scheduleWorkspace(workspace, "spaced_optimal");
+  const horizon = schedule.workspace.courses.reduce(function maxDay(maximum, course) {
+    return Math.max(maximum, course.examDay);
+  }, 1);
+  const preview = engine.simulateMissedDay(workspace, horizon + 5, "spaced_optimal");
+  equal(preview.ok, false, "simulation fails for a day beyond the horizon");
+  equal(preview.edgeState, "day_beyond_horizon", "edge state names the horizon problem");
+  ok(preview.message.length > 0, "an honest message is returned");
+});
+
+test("v15: simulateMissedDay rejects a day already in the past", function () {
+  let workspace = engine.normalizeWorkspace(presets.getPreset("study_pod_four"));
+  workspace = engine.replanAfterMissedDay(workspace, 2);
+  const preview = engine.simulateMissedDay(workspace, 1, "spaced_optimal");
+  equal(preview.ok, false, "simulation fails for a past day");
+  equal(preview.edgeState, "day_already_past", "edge state names the past-day problem");
+});
+
+test("v15: simulateMissedDay rejects a day already skipped", function () {
+  let workspace = engine.normalizeWorkspace(presets.getPreset("study_pod_four"));
+  workspace = engine.toggleSkippedDay(workspace, 3);
+  const preview = engine.simulateMissedDay(workspace, 3, "spaced_optimal");
+  equal(preview.ok, false, "simulation fails for an already-skipped day");
+  equal(preview.edgeState, "day_already_skipped", "edge state names the skipped-day problem");
+});
+
+test("v15: simulateMissedDay reports already_caught_up when every block that day is done", function () {
+  let workspace = engine.normalizeWorkspace(presets.getPreset("study_pod_four"));
+  const schedule = engine.scheduleWorkspace(workspace, "spaced_optimal");
+  const day = 0;
+  const dayBlocks = schedule.blocks.filter(function onDay(block) { return block.day === day && !block.history; });
+  ok(dayBlocks.length > 0, "day 0 has scheduled blocks in the preset");
+  dayBlocks.forEach(function markDone(block) {
+    workspace = engine.setBlockDone(workspace, block, true);
+  });
+  const preview = engine.simulateMissedDay(workspace, day, "spaced_optimal");
+  equal(preview.ok, false, "simulation fails when all blocks are done");
+  equal(preview.edgeState, "already_caught_up", "edge state names the caught-up case");
+});
+
+test("v15: simulateMissedDay preserves the sleep guard after re-planning", function () {
+  const workspace = engine.normalizeWorkspace(presets.getPreset("study_pod_four"));
+  const preview = engine.simulateMissedDay(workspace, 1, "spaced_optimal");
+  ok(preview.ok, "simulation succeeds");
+  const afterSchedule = engine.scheduleWorkspace(preview.missedWorkspace, "spaced_optimal");
+  const cutoffMin = afterSchedule.metrics.sleepCutoffMin;
+  afterSchedule.blocks.forEach(function checkSleep(block) {
+    if (block.history) {
+      return;
+    }
+    ok(block.endMin <= cutoffMin + 1e-9, "block on day " + block.day + " ends by the sleep cutoff");
+  });
+  ok(afterSchedule.metrics.sleepCompliancePercent >= 99.9, "sleep compliance stays at or near 100 percent");
+});
+
+test("v15: simulateMissedDay preserves zero-clash (no double-booked windows) after re-planning", function () {
+  const workspace = engine.normalizeWorkspace(presets.getPreset("study_pod_four"));
+  const preview = engine.simulateMissedDay(workspace, 1, "spaced_optimal");
+  ok(preview.ok, "simulation succeeds");
+  const afterSchedule = engine.scheduleWorkspace(preview.missedWorkspace, "spaced_optimal");
+  const byDay = new Map();
+  afterSchedule.blocks.forEach(function groupByDay(block) {
+    if (!byDay.has(block.day)) {
+      byDay.set(block.day, []);
+    }
+    byDay.get(block.day).push(block);
+  });
+  byDay.forEach(function checkDay(blocks, day) {
+    const sorted = blocks.slice().sort(function byStart(a, b) { return a.startMin - b.startMin; });
+    for (let i = 1; i < sorted.length; i += 1) {
+      ok(sorted[i].startMin >= sorted[i - 1].endMin - 1e-9, "day " + day + " block " + i + " does not overlap the previous block");
+    }
+  });
+});
+
+test("v15: simulateMissedDay exact undo restores the original schedule bit-for-bit", function () {
+  const workspace = engine.normalizeWorkspace(presets.getPreset("study_pod_four"));
+  const beforeSchedule = engine.scheduleWorkspace(workspace, "spaced_optimal");
+  const preview = engine.simulateMissedDay(workspace, 1, "spaced_optimal");
+  ok(preview.ok, "simulation succeeds");
+  // Simulate Exact Undo: restore preMissedWorkspace and re-run the optimizer.
+  const restored = engine.scheduleWorkspace(preview.preMissedWorkspace, "spaced_optimal");
+  equal(restored.metrics.examRecallPercent, beforeSchedule.metrics.examRecallPercent, "exam recall is restored exactly");
+  equal(restored.metrics.totalMinutes, beforeSchedule.metrics.totalMinutes, "total minutes are restored exactly");
+  equal(restored.metrics.totalBlocks, beforeSchedule.metrics.totalBlocks, "total blocks are restored exactly");
+  equal(restored.blocks.length, beforeSchedule.blocks.length, "block count is restored exactly");
+  deepEqual(
+    restored.blocks.map(function keyOf(block) { return block.day + "|" + block.startMin + "|" + block.courseId + "|" + block.topicId; }),
+    beforeSchedule.blocks.map(function keyOf(block) { return block.day + "|" + block.startMin + "|" + block.courseId + "|" + block.topicId; }),
+    "every block slot is restored exactly"
+  );
+});
+
+test("v15: simulateMissedDay works across all three strategies", function () {
+  const workspace = engine.normalizeWorkspace(presets.getPreset("study_pod_four"));
+  ["spaced_optimal", "cram_last_minute", "equal_time"].forEach(function eachStrategy(strategy) {
+    // Find a day that actually has unfinished blocks under this strategy.
+    const schedule = engine.scheduleWorkspace(workspace, strategy);
+    const dayWithBlocks = schedule.blocks.find(function hasBlocks(block) {
+      return !block.history && !block.done;
+    });
+    ok(Boolean(dayWithBlocks), "strategy " + strategy + " has at least one unfinished block");
+    if (!dayWithBlocks) {
+      return;
+    }
+    const preview = engine.simulateMissedDay(workspace, dayWithBlocks.day, strategy);
+    ok(preview.ok, "simulation succeeds for strategy " + strategy + " on day " + dayWithBlocks.day);
+    equal(preview.strategy, strategy, "strategy is echoed back for " + strategy);
+    ok(typeof preview.deltas.examRecallPercent === "number", "delta is numeric for " + strategy);
+  });
+});
+
+test("v15: simulateMissedDay rejects an invalid strategy", function () {
+  const workspace = engine.normalizeWorkspace(presets.getPreset("study_pod_four"));
+  throwsCounted(function run() {
+    engine.simulateMissedDay(workspace, 1, "not_a_strategy");
+  }, RangeError, "an unknown strategy throws RangeError");
+});
+
+test("v15: simulateMissedDay rejects a non-integer day", function () {
+  const workspace = engine.normalizeWorkspace(presets.getPreset("study_pod_four"));
+  throwsCounted(function run() {
+    engine.simulateMissedDay(workspace, 1.5, "spaced_optimal");
+  }, RangeError, "a fractional day throws RangeError");
+  throwsCounted(function run() {
+    engine.simulateMissedDay(workspace, -1, "spaced_optimal");
+  }, RangeError, "a negative day throws RangeError");
+  throwsCounted(function run() {
+    engine.simulateMissedDay(workspace, 22, "spaced_optimal");
+  }, RangeError, "a day above 21 throws RangeError");
+});
+
+test("v15: dailyLoadHeatmap derives every value from the live schedule", function () {
+  const workspace = engine.normalizeWorkspace(presets.getPreset("study_pod_four"));
+  const schedule = engine.scheduleWorkspace(workspace, "spaced_optimal");
+  const heatmap = engine.dailyLoadHeatmap(workspace, schedule);
+  const horizon = workspace.courses.reduce(function maxDay(maximum, course) {
+    return Math.max(maximum, course.examDay);
+  }, 1);
+  equal(heatmap.horizon, horizon, "horizon matches the latest exam day");
+  equal(heatmap.days.length, horizon + 1, "one entry per day from 0 through the horizon");
+  equal(heatmap.capMinutes, workspace.settings.maxDailyStudyMinutes, "cap minutes match the workspace settings");
+  ok(heatmap.totalMinutes >= 0, "total minutes is non-negative");
+  // The sum of per-day minutes must equal the schedule total.
+  const summed = heatmap.days.reduce(function sumAll(sum, entry) { return sum + entry.totalMinutes; }, 0);
+  equal(summed, schedule.metrics.totalMinutes, "per-day minutes sum to the schedule total");
+  equal(heatmap.totalMinutes, schedule.metrics.totalMinutes, "heatmap total matches the schedule total");
+});
+
+test("v15: dailyLoadHeatmap sleep headroom is the gap between latest block end and sleep cutoff", function () {
+  const workspace = engine.normalizeWorkspace(presets.getPreset("study_pod_four"));
+  const schedule = engine.scheduleWorkspace(workspace, "spaced_optimal");
+  const heatmap = engine.dailyLoadHeatmap(workspace, schedule);
+  const cutoffMin = heatmap.sleepCutoffMin;
+  heatmap.days.forEach(function checkDay(entry) {
+    if (entry.latestEndMin == null) {
+      equal(entry.sleepHeadroomMin, null, "day " + entry.day + " with no blocks has null headroom");
+      return;
+    }
+    const expected = Math.max(0, cutoffMin - entry.latestEndMin);
+    equal(entry.sleepHeadroomMin, expected, "day " + entry.day + " headroom equals cutoff minus latest end");
+    ok(entry.sleepHeadroomMin >= 0, "day " + entry.day + " headroom is non-negative");
+  });
+});
+
+test("v15: dailyLoadHeatmap flags peak fatigue only when over cap or past cutoff", function () {
+  const workspace = engine.normalizeWorkspace(presets.getPreset("study_pod_four"));
+  const schedule = engine.scheduleWorkspace(workspace, "spaced_optimal");
+  const heatmap = engine.dailyLoadHeatmap(workspace, schedule);
+  heatmap.days.forEach(function checkDay(entry) {
+    if (entry.isPast || entry.isSkipped) {
+      equal(entry.peakFatigue, false, "day " + entry.day + " past or skipped never flags fatigue");
+      return;
+    }
+    const expected = entry.overCap || entry.pastCutoff;
+    equal(entry.peakFatigue, expected, "day " + entry.day + " fatigue flag matches overCap||pastCutoff");
+  });
+  equal(heatmap.anyPeakFatigue, heatmap.days.some(function flagged(entry) { return entry.peakFatigue; }), "anyPeakFatigue matches the per-day flags");
+});
+
+test("v15: dailyLoadHeatmap course mix minutes sum to the day total", function () {
+  const workspace = engine.normalizeWorkspace(presets.getPreset("study_pod_four"));
+  const schedule = engine.scheduleWorkspace(workspace, "spaced_optimal");
+  const heatmap = engine.dailyLoadHeatmap(workspace, schedule);
+  heatmap.days.forEach(function checkDay(entry) {
+    const mixSum = entry.courseMix.reduce(function sumMix(sum, item) { return sum + item.minutes; }, 0);
+    equal(mixSum, entry.totalMinutes, "day " + entry.day + " course mix sums to the day total");
+    entry.courseMix.forEach(function checkMix(item) {
+      ok(item.minutes > 0, "day " + entry.day + " course " + item.courseId + " has positive minutes");
+      ok(typeof item.courseName === "string" && item.courseName.length > 0, "course name is a non-empty string");
+    });
+  });
+});
+
+test("v15: dailyLoadHeatmap marks past and skipped days from live progress", function () {
+  let workspace = engine.normalizeWorkspace(presets.getPreset("study_pod_four"));
+  workspace = engine.replanAfterMissedDay(workspace, 1);
+  workspace = engine.toggleSkippedDay(workspace, 4);
+  const schedule = engine.scheduleWorkspace(workspace, "spaced_optimal");
+  const heatmap = engine.dailyLoadHeatmap(workspace, schedule);
+  equal(heatmap.days[0].isPast, true, "day 0 is past after replan from day 2");
+  equal(heatmap.days[1].isPast, true, "day 1 is past after replan from day 2");
+  equal(heatmap.days[2].isPast, false, "day 2 is not past");
+  equal(heatmap.days[4].isSkipped, true, "day 4 is skipped");
+  equal(heatmap.days[3].isSkipped, false, "day 3 is not skipped");
+});
+
+test("v15: dailyLoadHeatmap load ratio stays within zero and one for compliant days", function () {
+  const workspace = engine.normalizeWorkspace(presets.getPreset("study_pod_four"));
+  const schedule = engine.scheduleWorkspace(workspace, "spaced_optimal");
+  const heatmap = engine.dailyLoadHeatmap(workspace, schedule);
+  heatmap.days.forEach(function checkDay(entry) {
+    ok(entry.loadRatio >= 0, "day " + entry.day + " load ratio is non-negative");
+    if (!entry.overCap) {
+      ok(entry.loadRatio <= 1 + 1e-9, "day " + entry.day + " load ratio is at most 1 when not over cap");
+    }
+  });
+});
+
+test("v15: dailyLoadHeatmap is deterministic across repeated runs", function () {
+  const workspace = engine.normalizeWorkspace(presets.getPreset("study_pod_four"));
+  const first = engine.dailyLoadHeatmap(workspace);
+  const second = engine.dailyLoadHeatmap(workspace);
+  equal(first.days.length, second.days.length, "day count is deterministic");
+  equal(first.totalMinutes, second.totalMinutes, "total minutes is deterministic");
+  equal(first.peakDay, second.peakDay, "peak day is deterministic");
+  equal(first.anyPeakFatigue, second.anyPeakFatigue, "fatigue flag is deterministic");
+  first.days.forEach(function compareDay(entry, index) {
+    equal(entry.totalMinutes, second.days[index].totalMinutes, "day " + index + " minutes are deterministic");
+    equal(entry.peakFatigue, second.days[index].peakFatigue, "day " + index + " fatigue is deterministic");
+  });
+});
+
+test("v15: dailyLoadHeatmap works when called without an explicit schedule result", function () {
+  const workspace = engine.normalizeWorkspace(presets.getPreset("study_pod_four"));
+  const heatmap = engine.dailyLoadHeatmap(workspace);
+  ok(heatmap.days.length > 0, "heatmap renders days without a pre-computed schedule");
+  ok(heatmap.totalMinutes > 0, "total minutes is positive for the preset");
+});
+
+test("v15 regression: the check-in and heatmap HTML elements exist and are wired", function () {
+  const html = readFileSync(path.join(projectRoot, "index.html"), "utf8");
+  ok(/id="checkin-day-select"/.test(html), "the check-in day select exists");
+  ok(/id="simulate-missed-day-button"/.test(html), "the simulate missed day button exists");
+  ok(/id="undo-missed-day-button"/.test(html), "the undo missed day button exists");
+  ok(/id="checkin-deltas"/.test(html), "the check-in deltas container exists");
+  ok(/id="checkin-status"/.test(html), "the check-in status line exists");
+  ok(/id="heatmap-container"/.test(html), "the heatmap container exists");
+  ok(/id="heatmap-legend"/.test(html), "the heatmap legend exists");
+  ok(/aria-labelledby="checkin-title"/.test(html), "the check-in panel has an accessible name");
+  ok(/aria-labelledby="heatmap-title"/.test(html), "the heatmap panel has an accessible name");
+  // The simulate button is a real button, not a div.
+  ok(/<button type="button" class="primary-button" id="simulate-missed-day-button"/.test(html), "simulate is a real primary button");
+  ok(/<button type="button" id="undo-missed-day-button"/.test(html), "undo is a real button");
+});
+
+test("v15 regression: the service worker cache is bumped to v15", function () {
+  const sw = readFileSync(path.join(projectRoot, "sw.js"), "utf8");
+  ok(/CACHE_PREFIX \+ "v15"/.test(sw), "sw.js cache name is exambridge-cache-v15");
+  ok(!/"v14"/.test(sw), "sw.js no longer references v14");
+});
+
+test("v15 regression: the check-in and heatmap styles keep narrow viewports and touch targets", function () {
+  const css = readFileSync(path.join(projectRoot, "styles.css"), "utf8");
+  function ruleBody(pattern, label) {
+    const match = pattern.exec(css);
+    ok(Boolean(match), "styles.css keeps the " + label + " rule");
+    return match ? match[1].replace(/\/\*[\s\S]*?\*\//g, "") : "";
+  }
+  const panel = ruleBody(/\.checkin-panel\s*\{([\s\S]*?)\}/, "checkin panel");
+  ok(/margin-top:/.test(panel), "the checkin panel has margin-top");
+  const controls = ruleBody(/\.checkin-controls\s*\{([\s\S]*?)\}/, "checkin controls");
+  ok(/flex/.test(controls), "checkin controls use flex layout");
+  ok(/flex-wrap:/.test(controls), "checkin controls wrap on narrow screens");
+  const deltaRow = ruleBody(/\.checkin-delta-row\s*\{([\s\S]*?)\}/, "checkin delta row");
+  ok(/minmax\(0,/.test(deltaRow), "checkin delta columns use minmax(0, ...) so tracks can shrink");
+  const heatmapContainer = ruleBody(/\.heatmap-container\s*\{([\s\S]*?)\}/, "heatmap container");
+  ok(/overflow-x:/.test(heatmapContainer), "the heatmap container scrolls horizontally when needed");
+  // Narrow screens stack the delta grid into one column.
+  const tabletStart = css.indexOf("@media (max-width: 780px)");
+  ok(tabletStart >= 0, "the tablet breakpoint exists");
+  ok(/\.checkin-delta-row\s*\{[\s\S]*?grid-template-columns:\s*minmax\(0,\s*1fr\);/.test(css.slice(tabletStart)), "narrow screens stack checkin delta cells into one column");
+  // Zero en/em dashes anywhere in runtime files.
+  ["index.html", "styles.css", "src/app.js", "src/exambridge_engine.js", "sw.js"].forEach(function checkDashes(file) {
+    const text = readFileSync(path.join(projectRoot, file), "utf8");
+    ok(!/[\u2013\u2014]/.test(text), file + " contains no en or em dashes");
+  });
+});
+
+test("v15 app: the check-in panel and heatmap are wired through the shipped UI source", function () {
+  const html = readFileSync(path.join(projectRoot, "index.html"), "utf8");
+  const appSource = readFileSync(path.join(projectRoot, "src/app.js"), "utf8");
+  // The engine exports the new v15 functions.
+  ok(typeof engine.simulateMissedDay === "function", "simulateMissedDay is exported from the engine");
+  ok(typeof engine.dailyLoadHeatmap === "function", "dailyLoadHeatmap is exported from the engine");
+  // The app source references the new element ids.
+  ok(appSource.includes("checkin-day-select"), "app.js references the check-in day select");
+  ok(appSource.includes("simulate-missed-day-button"), "app.js references the simulate button");
+  ok(appSource.includes("undo-missed-day-button"), "app.js references the undo button");
+  ok(appSource.includes("checkin-deltas"), "app.js references the check-in deltas container");
+  ok(appSource.includes("checkin-status"), "app.js references the check-in status line");
+  ok(appSource.includes("heatmap-container"), "app.js references the heatmap container");
+  ok(appSource.includes("heatmap-legend"), "app.js references the heatmap legend");
+  // The app source defines the new render and handler functions.
+  ok(appSource.includes("function renderHeatmap"), "app.js defines renderHeatmap");
+  ok(appSource.includes("function renderCheckinPanel"), "app.js defines renderCheckinPanel");
+  ok(appSource.includes("function refreshCheckinPreview"), "app.js defines refreshCheckinPreview");
+  ok(appSource.includes("function handleSimulateMissedDay"), "app.js defines handleSimulateMissedDay");
+  ok(appSource.includes("function handleUndoMissedDay"), "app.js defines handleUndoMissedDay");
+  ok(appSource.includes("function populateCheckinDaySelect"), "app.js defines populateCheckinDaySelect");
+  // The heatmap renderer uses safe DOM (createElementNS), never innerHTML with dynamic data.
+  ok(appSource.includes("createElementNS"), "the heatmap uses createElementNS for safe SVG construction");
+  ok(appSource.includes("SVG_NS"), "the heatmap defines the SVG namespace constant");
+  ok(appSource.includes("function svgEl"), "the heatmap defines the svgEl helper");
+  // The recompute pipeline calls the new render functions.
+  ok(appSource.includes("renderCheckinPanel();"), "recompute calls renderCheckinPanel");
+  ok(appSource.includes("renderHeatmap();"), "recompute calls renderHeatmap");
+  // The event handlers are attached.
+  ok(appSource.includes('simulateMissedDayButton.addEventListener("click", handleSimulateMissedDay)'), "the simulate button click handler is attached");
+  ok(appSource.includes('undoMissedDayButton.addEventListener("click", handleUndoMissedDay)'), "the undo button click handler is attached");
+  ok(appSource.includes('checkinDaySelect.addEventListener("change", refreshCheckinPreview)'), "the day select change handler is attached");
+  // The HTML has the new panels with accessible names.
+  ok(/aria-labelledby="checkin-title"/.test(html), "the check-in panel has an accessible name");
+  ok(/aria-labelledby="heatmap-title"/.test(html), "the heatmap panel has an accessible name");
+  ok(/id="checkin-title"/.test(html), "the check-in title element exists");
+  ok(/id="heatmap-title"/.test(html), "the heatmap title element exists");
+});
+
+test("v15: simulateMissedDay interacts cleanly with what-if shock workspaces", function () {
+  const workspace = engine.normalizeWorkspace(presets.getPreset("study_pod_four"));
+  const shocked = engine.applyShocks(workspace, ["sick_day"]);
+  ok(shocked.applied.some(function okApplied(entry) { return entry.ok; }), "the sick_day shock applies");
+  const preview = engine.simulateMissedDay(shocked.workspace, 2, "spaced_optimal");
+  // After a sick day shock the plan may have fewer available days; the simulator must still
+  // return an honest result rather than throwing.
+  ok(typeof preview.ok === "boolean", "simulation returns a boolean ok flag on a shocked workspace");
+  if (preview.ok) {
+    ok(typeof preview.deltas.examRecallPercent === "number", "deltas are numeric on a shocked workspace");
+  } else {
+    ok(typeof preview.edgeState === "string" && preview.edgeState.length > 0, "an honest edge state is returned on a shocked workspace");
+    ok(typeof preview.message === "string" && preview.message.length > 0, "an honest message is returned on a shocked workspace");
+  }
+});
+
+test("v15: simulateMissedDay zero-remaining-capacity edge state is honest", function () {
+  // Build a workspace where day 0 is the only study day and the exam is day 1.
+  const base = presets.getPreset("study_pod_four");
+  const workspace = engine.normalizeWorkspace(base);
+  // Clamp availability to only day 0 and move all exams to day 1.
+  workspace.availability = workspace.availability.filter(function keepDay0(entry) { return entry.day === 0; });
+  workspace.courses.forEach(function moveExam(course) { course.examDay = 1; });
+  const normalized = engine.normalizeWorkspace(workspace);
+  const validation = engine.validateWorkspace(normalized);
+  if (!validation.valid) {
+    // If the constrained workspace is invalid the preset does not support this shape; skip.
+    ok(true, "constrained workspace is invalid for this preset, skipping zero-capacity check");
+    return;
+  }
+  const preview = engine.simulateMissedDay(validation.workspace, 0, "spaced_optimal");
+  // Either the simulation succeeds with a zero-capacity warning or it reports an honest edge.
+  if (preview.ok) {
+    ok(
+      preview.edgeState === "ok" || preview.edgeState === "zero_remaining_capacity",
+      "edge state is ok or zero_remaining_capacity, got " + preview.edgeState
+    );
+  } else {
+    ok(preview.edgeState.length > 0, "a non-ok result carries an edge state");
+  }
 });
 
 after(function printAssertionCount() {

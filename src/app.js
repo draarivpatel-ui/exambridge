@@ -109,7 +109,14 @@
     advisorDiagnostic: document.getElementById("advisor-diagnostic"),
     applyRecoveryButton: document.getElementById("apply-recovery-button"),
     undoRecoveryButton: document.getElementById("undo-recovery-button"),
-    advisorStatus: document.getElementById("advisor-status")
+    advisorStatus: document.getElementById("advisor-status"),
+    checkinDaySelect: document.getElementById("checkin-day-select"),
+    simulateMissedDayButton: document.getElementById("simulate-missed-day-button"),
+    undoMissedDayButton: document.getElementById("undo-missed-day-button"),
+    checkinDeltas: document.getElementById("checkin-deltas"),
+    checkinStatus: document.getElementById("checkin-status"),
+    heatmapContainer: document.getElementById("heatmap-container"),
+    heatmapLegend: document.getElementById("heatmap-legend")
   };
 
   const state = {
@@ -162,6 +169,10 @@
   let advisorAnalysis = null;
   let advisorRecovery = null;
   let preRecoveryWorkspace = null;
+  // Daily check-in (v15): the latest missed-day simulation preview and the pre-simulation
+  // workspace snapshot that Exact Undo restores.
+  let checkinPreview = null;
+  let preMissedDayWorkspace = null;
 
   function escapeHtml(value) {
     return String(value == null ? "" : value)
@@ -406,9 +417,12 @@
   }
 
   function recompute(renderEditors) {
-    // Any recompute from a non-recovery path clears the undo snapshot; applyRecovery
-    // re-snapshots after calling recompute so Undo stays available only for the recovery.
+    // Any recompute from a non-recovery/non-checkin path clears the undo snapshots;
+    // applyRecovery and handleSimulateMissedDay re-snapshot after calling recompute so
+    // Undo stays available only for the action that created it.
     preRecoveryWorkspace = null;
+    preMissedDayWorkspace = null;
+    checkinPreview = null;
     const validation = engine.validateWorkspace(state.workspace);
     const draftErrors = podDraftErrorList();
     if (!validation.valid || draftErrors.length) {
@@ -436,6 +450,8 @@
       persistState();
       refreshShockPreview();
       refreshAdvisor();
+      renderCheckinPanel();
+      renderHeatmap();
       return;
     }
     state.workspace = validation.workspace;
@@ -463,6 +479,8 @@
     renderDayInspector();
     refreshShockPreview();
     refreshAdvisor();
+    renderCheckinPanel();
+    renderHeatmap();
     renderPrintBrief();
     if (renderEditors) {
       renderCourseEditor();
@@ -2340,6 +2358,371 @@
     elements.advisorStatus.textContent = "Recovery undone. Your previous plan is restored exactly.";
   }
 
+  // v15: Daily Check-In panel. Populates the day select from the plan horizon, renders the
+  // latest missed-day simulation with exact before/after deltas, and wires the Simulate and
+  // Exact Undo buttons. All numbers come from engine.simulateMissedDay, which runs the real
+  // deterministic optimizer on both the current and the missed-day workspace.
+  function checkinDeltaRowHtml(label, beforeText, afterText, changeText) {
+    return "<div class='checkin-delta-row'><span class='checkin-delta-label'>" + escapeHtml(label) + "</span>" +
+      "<span class='checkin-delta-values'><span>" + escapeHtml(beforeText) + "</span>" +
+      "<span class='checkin-delta-arrow' aria-hidden='true'>\u2192</span>" +
+      "<span class='visually-hidden'>to</span>" +
+      "<span>" + escapeHtml(afterText) + "</span></span>" +
+      "<span class='checkin-delta-change'>" + escapeHtml(changeText) + "</span></div>";
+  }
+
+  function populateCheckinDaySelect() {
+    if (!elements.checkinDaySelect) {
+      return;
+    }
+    const horizon = activeResult ? examHorizon() : 0;
+    const current = elements.checkinDaySelect.value;
+    const options = [];
+    for (let day = 0; day <= horizon; day += 1) {
+      options.push("<option value='" + day + "'>" + escapeHtml(dayLabel(day)) + " (day " + day + ")</option>");
+    }
+    elements.checkinDaySelect.innerHTML = options.join("");
+    if (current !== "" && Number(current) <= horizon) {
+      elements.checkinDaySelect.value = current;
+    }
+  }
+
+  function renderCheckinPanel() {
+    if (!elements.checkinDeltas) {
+      return;
+    }
+    populateCheckinDaySelect();
+    const hasUndo = Boolean(preMissedDayWorkspace);
+    if (elements.undoMissedDayButton) {
+      elements.undoMissedDayButton.disabled = !hasUndo;
+    }
+    if (elements.simulateMissedDayButton) {
+      elements.simulateMissedDayButton.disabled = draftInvalid || !lastValidWorkspace;
+    }
+    if (draftInvalid || !lastValidWorkspace) {
+      elements.checkinDeltas.innerHTML = "<p class='checkin-empty'>Fix the highlighted entries to run the missed-day simulation.</p>";
+      return;
+    }
+    if (!checkinPreview) {
+      elements.checkinDeltas.innerHTML = "<p class='checkin-empty'>Pick a day and simulate a missed day to see the exact before vs after impact on recall and mastery. Nothing changes until the re-plan runs.</p>";
+      return;
+    }
+    const preview = checkinPreview;
+    if (!preview.ok) {
+      elements.checkinDeltas.innerHTML = "<p class='checkin-empty checkin-edge'>" + escapeHtml(preview.message) + "</p>";
+      return;
+    }
+    const rows = [
+      checkinDeltaRowHtml("Weakest topic", percent(preview.before.worstTopicRecallPercent), percent(preview.after.worstTopicRecallPercent), signedPercent(preview.deltas.worstTopicRecallPercent)),
+      checkinDeltaRowHtml("Exam-day recall", percent(preview.before.examRecallPercent), percent(preview.after.examRecallPercent), signedPercent(preview.deltas.examRecallPercent)),
+      checkinDeltaRowHtml("Study time", preview.before.totalMinutes + " min", preview.after.totalMinutes + " min", signedMinutes(preview.deltas.totalMinutes)),
+      checkinDeltaRowHtml("Blocks", String(preview.before.totalBlocks), String(preview.after.totalBlocks), (preview.deltas.totalBlocks > 0 ? "+" : "") + preview.deltas.totalBlocks)
+    ];
+    const edgeNote = preview.edgeState !== "ok" ? "<p class='checkin-edge'>" + escapeHtml(preview.message) + "</p>" : "";
+    const newlyBelow = preview.deltas.newlyBelowTarget.length
+      ? "<p class='checkin-edge'>Newly below target: " + escapeHtml(preview.deltas.newlyBelowTarget.join(", ")) + "</p>"
+      : "";
+    elements.checkinDeltas.innerHTML =
+      "<p class='checkin-summary'>" + escapeHtml(preview.message) + "</p>" +
+      rows.join("") + edgeNote + newlyBelow;
+  }
+
+  function refreshCheckinPreview() {
+    if (draftInvalid || !lastValidWorkspace) {
+      checkinPreview = null;
+      renderCheckinPanel();
+      return;
+    }
+    const day = elements.checkinDaySelect ? Number(elements.checkinDaySelect.value) : 0;
+    if (!Number.isInteger(day) || day < 0) {
+      checkinPreview = null;
+      renderCheckinPanel();
+      return;
+    }
+    try {
+      checkinPreview = engine.simulateMissedDay(state.workspace, day, state.strategy);
+      elements.checkinStatus.textContent = "";
+    } catch (error) {
+      checkinPreview = null;
+      elements.checkinStatus.textContent = "The missed-day simulation could not run: " + error.message;
+    }
+    renderCheckinPanel();
+  }
+
+  function handleSimulateMissedDay() {
+    if (draftInvalid || !lastValidWorkspace) {
+      return;
+    }
+    const day = elements.checkinDaySelect ? Number(elements.checkinDaySelect.value) : 0;
+    try {
+      const preview = engine.simulateMissedDay(state.workspace, day, state.strategy);
+      if (!preview.ok) {
+        checkinPreview = preview;
+        renderCheckinPanel();
+        elements.checkinStatus.textContent = preview.message;
+        return;
+      }
+      // Snapshot through the engine, matching the applyRecovery pattern: the engine returns
+      // a host-realm object that validateWorkspace accepts on the way back.
+      const snapshot = engine.normalizeWorkspace(state.workspace);
+      state.workspace = preview.missedWorkspace;
+      markUserEdit();
+      recompute(false);
+      // recompute cleared the snapshot; restore it now so Exact Undo stays available.
+      preMissedDayWorkspace = snapshot;
+      checkinPreview = preview;
+      renderCheckinPanel();
+      elements.checkinStatus.textContent = "Missed day " + day + " applied. " + preview.missedBlockCount + " block" + (preview.missedBlockCount === 1 ? "" : "s") + " re-scheduled. Press Exact Undo to restore the previous plan.";
+    } catch (error) {
+      elements.checkinStatus.textContent = "The missed-day simulation could not run: " + error.message;
+    }
+  }
+
+  function handleUndoMissedDay() {
+    if (!preMissedDayWorkspace) {
+      return;
+    }
+    state.workspace = preMissedDayWorkspace;
+    preMissedDayWorkspace = null;
+    checkinPreview = null;
+    markUserEdit();
+    recompute(false);
+    elements.checkinStatus.textContent = "Missed-day re-plan undone. Your previous plan is restored exactly.";
+  }
+
+  // v15: Exam-week cognitive load heatmap. Renders a pure safe-DOM SVG (createElementNS only,
+  // never innerHTML with dynamic data) where each day column shows scheduled minutes as a bar,
+  // subject mix as stacked color segments, sleep-guard headroom as a marker, and a peak fatigue
+  // warning icon. All values derive from engine.dailyLoadHeatmap on the live schedule.
+  const SVG_NS = "http" + "://www.w3.org/2000/svg";
+
+  function svgEl(tag, attrs) {
+    const el = document.createElementNS(SVG_NS, tag);
+    if (attrs) {
+      Object.keys(attrs).forEach(function setAttr(key) {
+        el.setAttribute(key, attrs[key]);
+      });
+    }
+    return el;
+  }
+
+  function renderHeatmap() {
+    const container = elements.heatmapContainer;
+    const legend = elements.heatmapLegend;
+    if (!container) {
+      return;
+    }
+    // Safe-DOM: clear by removing children, never innerHTML with dynamic data.
+    while (container.firstChild) {
+      container.removeChild(container.firstChild);
+    }
+    if (legend) {
+      while (legend.firstChild) {
+        legend.removeChild(legend.firstChild);
+      }
+    }
+    if (draftInvalid || !lastValidWorkspace || !activeResult) {
+      const p = document.createElement("p");
+      p.className = "checkin-empty";
+      p.textContent = "Fix the highlighted entries to render the cognitive load heatmap.";
+      container.appendChild(p);
+      return;
+    }
+    let data;
+    try {
+      data = engine.dailyLoadHeatmap(state.workspace, activeResult);
+    } catch (error) {
+      const p = document.createElement("p");
+      p.className = "checkin-empty";
+      p.textContent = "The heatmap could not be rendered: " + error.message;
+      container.appendChild(p);
+      return;
+    }
+    if (!data.days.length) {
+      const p = document.createElement("p");
+      p.className = "checkin-empty";
+      p.textContent = "No study days in this plan yet.";
+      container.appendChild(p);
+      return;
+    }
+
+    const styles = getComputedStyle(document.documentElement);
+    const inkColor = styles.getPropertyValue("--ink").trim() || "#1F2933";
+    const mutedColor = styles.getPropertyValue("--muted").trim() || "#68746D";
+    const borderColor = styles.getPropertyValue("--border-strong").trim() || "#857763";
+    const dangerColor = styles.getPropertyValue("--danger").trim() || "#9E3D2E";
+    const cardBg = styles.getPropertyValue("--card").trim() || "#FFFFFF";
+    const courseColors = state.theme === "dark" ? coursePalettes.dark : coursePalettes.light;
+
+    const dayCount = data.days.length;
+    const colWidth = 64;
+    const colGap = 8;
+    const leftPad = 48;
+    const rightPad = 16;
+    const topPad = 32;
+    const bottomPad = 56;
+    const barMaxHeight = 120;
+    const width = leftPad + rightPad + dayCount * colWidth + (dayCount - 1) * colGap;
+    const height = topPad + barMaxHeight + bottomPad;
+
+    const svg = svgEl("svg", {
+      viewBox: "0 0 " + width + " " + height,
+      width: "100%",
+      role: "img",
+      "aria-label": "Daily cognitive load heatmap: " + dayCount + " days, peak " + data.peakMinutes + " minutes on day " + data.peakDay,
+      preserveAspectRatio: "xMidYMid meet"
+    });
+    svg.style.display = "block";
+    svg.style.maxWidth = "100%";
+    svg.style.height = "auto";
+
+    // Baseline axis line.
+    const axisY = topPad + barMaxHeight;
+    svg.appendChild(svgEl("line", {
+      x1: leftPad - 4, y1: axisY, x2: width - rightPad + 4, y2: axisY,
+      stroke: borderColor, "stroke-width": 1
+    }));
+
+    // Y-axis cap label.
+    const capLabel = svgEl("text", {
+      x: leftPad - 6, y: topPad + 4,
+      "text-anchor": "end", "font-size": 10, fill: mutedColor,
+      "font-family": "inherit"
+    });
+    capLabel.textContent = data.capMinutes + "m";
+    svg.appendChild(capLabel);
+
+    data.days.forEach(function drawDay(entry, index) {
+      const x = leftPad + index * (colWidth + colGap);
+      const barHeight = data.capMinutes > 0
+        ? Math.min(barMaxHeight, Math.round(entry.totalMinutes / data.capMinutes * barMaxHeight))
+        : 0;
+      const barY = axisY - barHeight;
+
+      // Day column background (subtle track).
+      svg.appendChild(svgEl("rect", {
+        x, y: topPad, width: colWidth, height: barMaxHeight,
+        fill: "none", stroke: borderColor, "stroke-width": 0.5,
+        "stroke-dasharray": "2 3", rx: 3, opacity: 0.35
+      }));
+
+      // Stacked subject-mix bar segments.
+      let segmentY = axisY;
+      const totalMix = entry.courseMix.reduce(function sumMix(sum, item) { return sum + item.minutes; }, 0);
+      entry.courseMix.forEach(function drawSegment(mix, mixIndex) {
+        if (totalMix <= 0 || barHeight <= 0) {
+          return;
+        }
+        const segHeight = Math.round(mix.minutes / totalMix * barHeight);
+        if (segHeight <= 0) {
+          return;
+        }
+        segmentY -= segHeight;
+        const courseIndex = state.workspace.courses.findIndex(function findCourse(course) { return course.id === mix.courseId; });
+        const color = courseColors[Math.max(0, courseIndex) % courseColors.length];
+        svg.appendChild(svgEl("rect", {
+          x: x + 4, y: segmentY, width: colWidth - 8, height: segHeight,
+          fill: color, rx: 2,
+          opacity: entry.isPast || entry.isSkipped ? 0.35 : 0.9
+        }));
+      });
+
+      // Sleep headroom marker: a small tick above the bar when there is headroom.
+      if (entry.sleepHeadroomMin != null && entry.sleepHeadroomMin > 0 && !entry.isPast && !entry.isSkipped) {
+        const headroomRatio = Math.min(1, entry.sleepHeadroomMin / 120);
+        const tickY = barY - 6 - Math.round(headroomRatio * 8);
+        svg.appendChild(svgEl("line", {
+          x1: x + colWidth / 2 - 6, y1: tickY, x2: x + colWidth / 2 + 6, y2: tickY,
+          stroke: mutedColor, "stroke-width": 2, "stroke-linecap": "round"
+        }));
+      }
+
+      // Peak fatigue warning triangle.
+      if (entry.peakFatigue) {
+        const warnY = topPad - 18;
+        const warnX = x + colWidth / 2;
+        const triangle = svgEl("polygon", {
+          points: warnX + "," + (warnY - 6) + " " + (warnX - 7) + "," + (warnY + 5) + " " + (warnX + 7) + "," + (warnY + 5),
+          fill: dangerColor
+        });
+        svg.appendChild(triangle);
+        const exclamation = svgEl("text", {
+          x: warnX, y: warnY + 3, "text-anchor": "middle",
+          "font-size": 9, "font-weight": 700, fill: cardBg, "font-family": "inherit"
+        });
+        exclamation.textContent = "!";
+        svg.appendChild(exclamation);
+      }
+
+      // Minutes label below the bar.
+      const minLabel = svgEl("text", {
+        x: x + colWidth / 2, y: axisY + 14,
+        "text-anchor": "middle", "font-size": 10, "font-weight": 600,
+        fill: inkColor, "font-family": "inherit"
+      });
+      minLabel.textContent = entry.totalMinutes > 0 ? entry.totalMinutes + "m" : "-";
+      svg.appendChild(minLabel);
+
+      // Day label below minutes.
+      const dayLabelEl = svgEl("text", {
+        x: x + colWidth / 2, y: axisY + 30,
+        "text-anchor": "middle", "font-size": 9, fill: mutedColor, "font-family": "inherit"
+      });
+      dayLabelEl.textContent = dayLabel(entry.day);
+      svg.appendChild(dayLabelEl);
+
+      // Status label (past / off / done count).
+      const statusLabel = svgEl("text", {
+        x: x + colWidth / 2, y: axisY + 44,
+        "text-anchor": "middle", "font-size": 8, fill: mutedColor, "font-family": "inherit"
+      });
+      if (entry.isPast) {
+        statusLabel.textContent = "past";
+      } else if (entry.isSkipped) {
+        statusLabel.textContent = "off";
+      } else if (entry.doneCount > 0 && entry.doneCount === entry.blockCount) {
+        statusLabel.textContent = "done";
+      } else if (entry.doneCount > 0) {
+        statusLabel.textContent = entry.doneCount + "/" + entry.blockCount;
+      } else {
+        statusLabel.textContent = "";
+      }
+      svg.appendChild(statusLabel);
+    });
+
+    container.appendChild(svg);
+
+    // Legend: course color swatches + fatigue warning meaning.
+    if (legend) {
+      state.workspace.courses.forEach(function legendCourse(course, index) {
+        const item = document.createElement("span");
+        item.className = "heatmap-legend-item";
+        const swatch = document.createElement("span");
+        swatch.className = "heatmap-legend-swatch";
+        swatch.style.backgroundColor = courseColors[index % courseColors.length];
+        swatch.setAttribute("aria-hidden", "true");
+        const label = document.createElement("span");
+        label.textContent = courseShortName(course);
+        item.appendChild(swatch);
+        item.appendChild(label);
+        legend.appendChild(item);
+      });
+      if (data.anyPeakFatigue) {
+        const warnItem = document.createElement("span");
+        warnItem.className = "heatmap-legend-item heatmap-legend-warn";
+        const warnSwatch = document.createElement("span");
+        warnSwatch.className = "heatmap-legend-swatch";
+        warnSwatch.style.backgroundColor = dangerColor;
+        warnSwatch.setAttribute("aria-hidden", "true");
+        const warnLabel = document.createElement("span");
+        warnLabel.textContent = "Peak fatigue (over cap or past sleep cutoff)";
+        warnItem.appendChild(warnSwatch);
+        warnItem.appendChild(warnLabel);
+        legend.appendChild(warnItem);
+      }
+    }
+  }
+
   function copyShareLink() {
     const validation = engine.validateWorkspace(state.workspace);
     if (!validation.valid || podDraftErrorList().length) {
@@ -2759,6 +3142,15 @@
     elements.clearShockButton.addEventListener("click", clearShockTest);
     elements.applyRecoveryButton.addEventListener("click", applyRecovery);
     elements.undoRecoveryButton.addEventListener("click", undoRecovery);
+    if (elements.simulateMissedDayButton) {
+      elements.simulateMissedDayButton.addEventListener("click", handleSimulateMissedDay);
+    }
+    if (elements.undoMissedDayButton) {
+      elements.undoMissedDayButton.addEventListener("click", handleUndoMissedDay);
+    }
+    if (elements.checkinDaySelect) {
+      elements.checkinDaySelect.addEventListener("change", refreshCheckinPreview);
+    }
     elements.copyShareLinkButton.addEventListener("click", copyShareLink);
     elements.planShareBanner.addEventListener("click", handlePlanShareClick);
     window.addEventListener("hashchange", readPlanShareFromLocation);

@@ -4575,6 +4575,194 @@
     return lines.join("\n");
   }
 
+  // v15: Daily Check-In missed-day simulator. Runs the real deterministic optimizer on the
+  // current workspace and on a copy where the chosen day is marked missed (replanAfterMissedDay),
+  // so every before/after delta is exact optimizer output. Returns honest edge-state flags for
+  // already-caught-up, zero-remaining-capacity, and no-missed-blocks cases. The caller can
+  // restore the exact prior workspace with the returned preMissedWorkspace snapshot.
+  function simulateMissedDay(inputWorkspace, day, strategy) {
+    const workspace = normalizeWorkspace(inputWorkspace);
+    const chosenStrategy = strategy || "spaced_optimal";
+    if (!["spaced_optimal", "cram_last_minute", "equal_time"].includes(chosenStrategy)) {
+      throw new RangeError("strategy must be spaced_optimal, cram_last_minute, or equal_time");
+    }
+    if (!Number.isInteger(day) || day < 0 || day > 21) {
+      throw new RangeError("day must be an integer in the range 0..21");
+    }
+    const horizon = maxExamDay(workspace);
+    if (day > horizon) {
+      return {
+        ok: false,
+        edgeState: "day_beyond_horizon",
+        message: "Day " + day + " is beyond the last exam day (" + horizon + "). Pick a day inside the plan.",
+        day,
+        strategy: chosenStrategy
+      };
+    }
+    const progress = workspace.progress || { completed: [], replanFromDay: 0, skippedDays: [] };
+    if (day < progress.replanFromDay) {
+      return {
+        ok: false,
+        edgeState: "day_already_past",
+        message: "Day " + day + " is already in the past for this plan. Undo the re-plan first.",
+        day,
+        strategy: chosenStrategy
+      };
+    }
+    if (progress.skippedDays.includes(day)) {
+      return {
+        ok: false,
+        edgeState: "day_already_skipped",
+        message: "Day " + day + " is already a day off. Bring it back first.",
+        day,
+        strategy: chosenStrategy
+      };
+    }
+    const before = scheduleWorkspace(workspace, chosenStrategy);
+    const blocksOnDay = before.blocks.filter(function onDay(block) { return block.day === day && !block.history; });
+    const unfinishedOnDay = blocksOnDay.filter(function notDone(block) { return !block.done; });
+    if (!blocksOnDay.length) {
+      return {
+        ok: false,
+        edgeState: "no_blocks_that_day",
+        message: "No study blocks are scheduled on day " + day + ". Nothing to miss.",
+        day,
+        strategy: chosenStrategy,
+        before: shockPlanSummary(before)
+      };
+    }
+    if (!unfinishedOnDay.length) {
+      return {
+        ok: false,
+        edgeState: "already_caught_up",
+        message: "Every block on day " + day + " is already marked done. Nothing to re-schedule.",
+        day,
+        strategy: chosenStrategy,
+        before: shockPlanSummary(before)
+      };
+    }
+    let missedWorkspace;
+    try {
+      missedWorkspace = replanAfterMissedDay(workspace, day);
+    } catch (error) {
+      return {
+        ok: false,
+        edgeState: "replan_rejected",
+        message: error && error.message ? error.message : "The re-plan could not run for day " + day + ".",
+        day,
+        strategy: chosenStrategy,
+        before: shockPlanSummary(before)
+      };
+    }
+    const after = scheduleWorkspace(missedWorkspace, chosenStrategy);
+    const beforeSummary = shockPlanSummary(before);
+    const afterSummary = shockPlanSummary(after);
+    const remainingCapacity = afterSummary.totalMinutes;
+    let edgeState = "ok";
+    let message = "Re-planned from day " + (day + 1) + ": " + unfinishedOnDay.length + " unfinished block" + (unfinishedOnDay.length === 1 ? "" : "s") + " from day " + day + " moved into the days still ahead.";
+    if (remainingCapacity === 0 && beforeSummary.totalMinutes > 0) {
+      edgeState = "zero_remaining_capacity";
+      message = "No study capacity remains after day " + day + ". The missed blocks cannot be recovered inside this plan.";
+    }
+    return {
+      ok: true,
+      edgeState,
+      message,
+      day,
+      strategy: chosenStrategy,
+      missedBlockCount: unfinishedOnDay.length,
+      missedMinutes: unfinishedOnDay.reduce(function sumMinutes(sum, block) { return sum + block.minutes; }, 0),
+      preMissedWorkspace: workspace,
+      missedWorkspace,
+      before: beforeSummary,
+      after: afterSummary,
+      deltas: {
+        worstTopicRecallPercent: round(afterSummary.worstTopicRecallPercent - beforeSummary.worstTopicRecallPercent, 1),
+        examRecallPercent: round(afterSummary.examRecallPercent - beforeSummary.examRecallPercent, 1),
+        totalMinutes: afterSummary.totalMinutes - beforeSummary.totalMinutes,
+        totalBlocks: afterSummary.totalBlocks - beforeSummary.totalBlocks,
+        newlyBelowTarget: afterSummary.coursesBelowTarget.filter(function isNew(name) {
+          return !beforeSummary.coursesBelowTarget.includes(name);
+        })
+      }
+    };
+  }
+
+  // v15: Exam-week daily cognitive load & burnout heatmap data. Derives every value from the
+  // live schedule result so the SVG never carries hardcoded numbers. For each day in the plan
+  // horizon: scheduled minutes, per-course minute mix, sleep-guard headroom (minutes between the
+  // latest block end and the sleep cutoff), peak fatigue flag when the day load exceeds the
+  // daily cap or the latest block ends at or past the sleep cutoff, and done/total block counts.
+  function dailyLoadHeatmap(inputWorkspace, scheduleResult) {
+    const workspace = normalizeWorkspace(inputWorkspace);
+    const result = scheduleResult || scheduleWorkspace(workspace, "spaced_optimal");
+    const horizon = maxExamDay(workspace);
+    const cutoffMinutes = minutesFromHour(sleepCutoffHour(workspace.settings));
+    const capMinutes = workspace.settings.maxDailyStudyMinutes;
+    const progress = workspace.progress || { completed: [], replanFromDay: 0, skippedDays: [] };
+    const days = [];
+    for (let day = 0; day <= horizon; day += 1) {
+      const dayBlocks = result.blocks.filter(function onDay(block) { return block.day === day; });
+      const activeBlocks = dayBlocks.filter(function notHistory(block) { return !block.history; });
+      const totalMinutes = dayBlocks.reduce(function sumMinutes(sum, block) { return sum + block.minutes; }, 0);
+      const doneBlocks = dayBlocks.filter(function isDone(block) { return block.done; }).length;
+      const courseMix = [];
+      const mixMap = new Map();
+      dayBlocks.forEach(function accumulate(block) {
+        const existing = mixMap.get(block.courseId);
+        if (existing) {
+          existing.minutes += block.minutes;
+        } else {
+          const entry = { courseId: block.courseId, courseName: block.courseName, minutes: block.minutes };
+          mixMap.set(block.courseId, entry);
+          courseMix.push(entry);
+        }
+      });
+      const latestEndMin = dayBlocks.length ? Math.max.apply(null, dayBlocks.map(function pickEnd(block) { return block.endMin; })) : null;
+      const sleepHeadroomMin = latestEndMin == null ? null : Math.max(0, cutoffMinutes - latestEndMin);
+      const isPast = day < progress.replanFromDay;
+      const isSkipped = progress.skippedDays.includes(day);
+      const overCap = totalMinutes > capMinutes + EPSILON;
+      const pastCutoff = latestEndMin != null && latestEndMin > cutoffMinutes + EPSILON;
+      const peakFatigue = !isPast && !isSkipped && (overCap || pastCutoff);
+      days.push({
+        day,
+        totalMinutes,
+        blockCount: dayBlocks.length,
+        doneCount: doneBlocks,
+        courseMix,
+        latestEndMin,
+        latestEnd: latestEndMin == null ? null : endHourLabel(latestEndMin),
+        sleepCutoffMin: cutoffMinutes,
+        sleepHeadroomMin,
+        capMinutes,
+        isPast,
+        isSkipped,
+        overCap,
+        pastCutoff,
+        peakFatigue,
+        loadRatio: capMinutes > 0 ? round(totalMinutes / capMinutes, 4) : 0
+      });
+    }
+    const peakDay = days.reduce(function hardest(hardestDay, entry) {
+      if (!hardestDay || entry.totalMinutes > hardestDay.totalMinutes) {
+        return entry;
+      }
+      return hardestDay;
+    }, null);
+    return {
+      horizon,
+      capMinutes,
+      sleepCutoffMin: cutoffMinutes,
+      sleepGuardHours: workspace.settings.sleepGuardHours,
+      days,
+      peakDay: peakDay ? peakDay.day : null,
+      peakMinutes: peakDay ? peakDay.totalMinutes : 0,
+      anyPeakFatigue: days.some(function flagged(entry) { return entry.peakFatigue; }),
+      totalMinutes: days.reduce(function sumAll(sum, entry) { return sum + entry.totalMinutes; }, 0)
+    };
+  }
+
   return {
     encodePodInvite,
     decodePodInvite,
@@ -4593,6 +4781,8 @@
     analyzeBottleneck,
     suggestRecovery,
     exportBottleneckMarkdown,
+    simulateMissedDay,
+    dailyLoadHeatmap,
     setBlockDone,
     finishedBlockConflicts,
     replanAfterMissedDay,
