@@ -15,7 +15,7 @@ The project has zero runtime dependencies, zero development dependencies, and no
 ## Why ExamBridge stands out
 
 - Provably optimal on small instances. For workspaces with at most four topics and six candidate slots the optimizer exhaustively enumerates every assignment, and the test suite checks it against an independent brute-force oracle. On those instances the plan is the verified best, not a heuristic guess.
-- A heavy proof burden with zero dependencies. 79 tests and 1798 assertions run on the built-in Node test runner with zero runtime and zero development dependencies. Every export is verified byte by byte: RFC 4180 CSV with formula-injection neutralization, RFC 5545 calendar with byte-aware folding and DST-safe UTC, and escaping-safe Markdown.
+- A heavy proof burden with zero dependencies. 90 tests and 1945 assertions run on the built-in Node test runner with zero runtime and zero development dependencies. Every export is verified byte by byte: RFC 4180 CSV with formula-injection neutralization, RFC 5545 calendar with byte-aware folding and DST-safe UTC, and escaping-safe Markdown.
 - Spaced beats cram on every realistic scenario. Across all six curated presets the spaced plan lifts weakest-topic recall past both an equal split of the same slots and a last-minute cram baseline, with the cram gap ranging from 2.1 to 5.9 points (see the preset table below).
 - Offline first by construction. No network-required assets, no remote fonts or scripts, a stale-while-revalidate service worker, and local-only autosave.
 
@@ -36,13 +36,22 @@ npm run check
 npm test
 ```
 
-The check script verifies JavaScript syntax, the empty dependency objects, offline asset paths, PNG signatures, absence of external scheme strings in runtime code (documentation files may reference project URLs), and absence of UTF-8 en or em dash bytes. The test suite uses the built-in Node test runner: 79 tests and 1798 assertions, all passing, and it prints its exact assertion count.
+The check script verifies JavaScript syntax, the empty dependency objects, offline asset paths, PNG signatures, absence of external scheme strings in runtime code (documentation files may reference project URLs), and absence of UTF-8 en or em dash bytes. The test suite uses the built-in Node test runner: 90 tests and 1945 assertions, all passing, and it prints its exact assertion count.
 
 Useful regeneration command:
 
 ```sh
 npm run icons
 ```
+
+## What changed in v14
+
+- Added the Interactive Bottleneck & One-Click Recovery Advisor with live before/after recall proof. The advisor runs the real deterministic optimizer on the active workspace (and any active Exam Shock scenario), scores every candidate bottleneck, and surfaces the single highest-risk finding in a compact Diagnostic Card. Three bottleneck types are detected with exact engine math: an under-reviewed high-weight exam (largest weighted target gap), a forgetting cliff (a topic whose recall decays past 1.5 stability periods before the exam while still below target), and an overloaded study day (at or above 85% of the daily cap). Recall deficits always outrank overload warnings by construction, so a heavy day never masks an under-reviewed exam.
+- One click on Apply Suggested Recovery tries deterministic workspace tweaks (extending a study window before the bottleneck exam, raising a day cap, or raising the global cap), re-runs the real optimizer on each candidate, and keeps only a tweak whose exact recomputed recall delta is strictly positive. The card shows the exact before vs after deltas for exam-day recall, weakest-topic recall, and the bottleneck course itself, all at the same one-decimal precision as the metric cards. Undo Recovery restores the pre-recovery workspace exactly; the snapshot is taken through the engine so it survives the strict plain-object validation on the way back.
+- When a schedule has zero study time, the advisor says so plainly instead of pretending to diagnose an empty plan. When every course meets its target and no day is overloaded, it reports an honest all-clear. When no available tweak improves predicted recall, it says so and lists the attempts that were tried.
+- The bottleneck diagnostic and recovery proof are included in the exported Markdown brief and the print sheet. Share links (#plan=) preserve and recompute the diagnosis cleanly because the advisor always runs on the loaded workspace.
+- Added eleven regression tests (90 total, 1945 assertions) covering under-reviewed and overloaded bottleneck detection with exact optimizer parity, recall-deficit dominance over overload warnings, one-click recovery math with exact before/after deltas, deterministic recovery across all six presets and all three strategies, undo restoration of every block and metric, zero-availability and all-clear honesty, shock-workspace interaction, Markdown export escaping, the app-level apply/undo flow through the shipped UI code, and the advisor panel CSS rules for narrow viewports and touch targets.
+- Service worker cache bumped to `exambridge-cache-v14`.
 
 ## What changed in v13
 
@@ -145,7 +154,7 @@ ExamBridge includes:
 - RFC 5545 calendar export in floating local or UTC-marked forms with byte-aware line folding, content-hashed event UIDs, four-digit years, no iTIP `METHOD`, and exam-start marker events when a plan has no study blocks
 - a printable Markdown study brief that escapes table pipes, markup, and link brackets
 - a compact print stylesheet for a one-page paper brief
-- a web app manifest, service worker cache, and locally generated PNG icons; the service worker serves runtime assets stale-while-revalidate from `exambridge-cache-v13` (a cached copy answers at once while the network refreshes it in the background, so updates never freeze behind a cache-first entry) and only retires its own older `exambridge-cache-` caches
+- a web app manifest, service worker cache, and locally generated PNG icons; the service worker serves runtime assets stale-while-revalidate from `exambridge-cache-v14` (a cached copy answers at once while the network refreshes it in the background, so updates never freeze behind a cache-first entry) and only retires its own older `exambridge-cache-` caches
 - local autosave that only ever stores a workspace that passed validation, so an invalid draft never replaces the last good plan
 - a hand-written fixed-Huffman DEFLATE and CRC32 PNG encoder in the icon generator; no image library is used
 

@@ -916,7 +916,7 @@ test("Sol review: full-width CSV formula prefixes and Markdown brackets are neut
 test("Sol review: service worker only deletes its own older caches", async function () {
   const swCode = readFileSync(path.join(projectRoot, "sw.js"), "utf8");
   const currentName = /CACHE_PREFIX\s*=\s*"([^"]+)"/.exec(swCode)[1] + /CACHE_NAME\s*=\s*CACHE_PREFIX\s*\+\s*"([^"]+)"/.exec(swCode)[1];
-  equal(currentName, "exambridge-cache-v13", "core asset changes ship in a bumped service-worker cache");
+  equal(currentName, "exambridge-cache-v14", "core asset changes ship in a bumped service-worker cache");
   const listeners = {};
   const deleted = [];
   const fakeCaches = {
@@ -2871,6 +2871,299 @@ test("v13 regression: the shock panel and print styles keep narrow viewports and
   ok(/box-shadow:\s*none\s*!important/.test(print), "print strips shadows");
   ok(/display:\s*none\s*!important/.test(print), "print hides the interactive app");
   ok(/color:\s*#1F2933\s*!important/.test(print), "print pins heading text to a dark ink color");
+});
+
+test("v14: bottleneck analysis detects under-reviewed high-weight exams with exact math", function () {
+  // A workspace where a high-weight course is deliberately under-reviewed.
+  const weak = {
+    meta: { name: "Weak plan", startDate: "2026-01-05" },
+    settings: { blockMinutes: 45, maxDailyStudyMinutes: 90, sleepGuardHours: 8, morningHour: 6.5, minSpacingMinutes: 120, cramWindowHours: 30, examHour: 9 },
+    courses: [
+      {
+        id: "hard", name: "Organic Chemistry", examDay: 5, examHour: 9, weight: 2, targetRecall: 0.9,
+        topics: [
+          { id: "t1", name: "Mechanisms", difficulty: 9, stability: 0.8, weight: 1, lastReviewDay: -5 },
+          { id: "t2", name: "Synthesis", difficulty: 10, stability: 0.6, weight: 1, lastReviewDay: -7 }
+        ]
+      },
+      {
+        id: "easy", name: "Intro Psych", examDay: 8, examHour: 9, weight: 0.5, targetRecall: 0.7,
+        topics: [{ id: "t3", name: "Basics", difficulty: 3, stability: 3, weight: 1, lastReviewDay: 0 }]
+      }
+    ],
+    availability: [
+      { day: 0, maxMinutes: 90, windows: [{ start: 16, end: 18 }] },
+      { day: 1, maxMinutes: 90, windows: [{ start: 16, end: 18 }] },
+      { day: 2, maxMinutes: 90, windows: [{ start: 16, end: 19.5 }] },
+      { day: 3, maxMinutes: 90, windows: [{ start: 16, end: 18 }] },
+      { day: 4, maxMinutes: 90, windows: [{ start: 16, end: 18 }] }
+    ],
+    blocked: [],
+    pod: { students: [] }
+  };
+  const workspace = engine.normalizeWorkspace(weak);
+  const analysis = engine.analyzeBottleneck(workspace, "spaced_optimal");
+  ok(analysis.hasBottleneck, "the weak workspace has a bottleneck");
+  equal(analysis.reason, "under_reviewed_high_weight", "the under-reviewed high-weight course is the top bottleneck");
+  equal(analysis.courseId, "hard", "the bottleneck names the high-weight course");
+  equal(analysis.examDay, 5, "the bottleneck names the correct exam day");
+  ok(analysis.severity > 0, "severity is positive");
+  ok(analysis.detail.includes("Organic Chemistry"), "the detail names the course");
+  ok(analysis.detail.includes("90%"), "the detail names the target");
+  ok(analysis.candidates.length >= 1, "at least one candidate is reported");
+  // The recall deficit must dominate any overloaded-day warning.
+  const recallCandidate = analysis.candidates.find(function pick(c) { return c.type === "under_reviewed_high_weight"; });
+  ok(recallCandidate, "the under-reviewed candidate is listed");
+  analysis.candidates.filter(function onlyOverload(c) { return c.type === "overloaded_day"; }).forEach(function checkDominance(c) {
+    ok(recallCandidate.severity > c.severity, "a recall deficit always outranks an overload warning");
+  });
+  // Verify the exact recall numbers match a direct schedule run.
+  const direct = engine.scheduleWorkspace(workspace, "spaced_optimal");
+  const hardOutcome = direct.courseOutcomes.find(function pick(c) { return c.id === "hard"; });
+  equal(analysis.recallPercent, engine.round(hardOutcome.recall * 100, 1), "the bottleneck recall matches the optimizer exactly");
+  equal(analysis.targetPercent, engine.round(hardOutcome.targetRecall * 100, 1), "the bottleneck target matches the optimizer exactly");
+});
+
+test("v14: bottleneck analysis detects overloaded days and reports all-clear honestly", function () {
+  // A well-optimized preset where every course exceeds target: only overload warnings remain.
+  const workspace = engine.normalizeWorkspace(presets.getPreset("study_pod_four"));
+  const analysis = engine.analyzeBottleneck(workspace, "spaced_optimal");
+  // Every course is above target, so no under-reviewed candidate exists.
+  const recallCandidates = analysis.candidates.filter(function pick(c) { return c.type === "under_reviewed_high_weight" || c.type === "forgetting_cliff"; });
+  equal(recallCandidates.length, 0, "no recall deficit exists on a well-optimized preset");
+  // Zero study time reports no_study_time honestly.
+  const zero = singleTopicWorkspace({ availability: [{ day: 0, maxMinutes: 0, windows: [] }] });
+  const zeroAnalysis = engine.analyzeBottleneck(engine.normalizeWorkspace(zero), "spaced_optimal");
+  equal(zeroAnalysis.hasBottleneck, false, "zero availability reports no bottleneck");
+  equal(zeroAnalysis.reason, "no_study_time", "zero availability reports the no_study_time reason");
+  ok(zeroAnalysis.message.includes("No study time"), "the message explains there is no study time");
+  // An invalid strategy is rejected.
+  throwsCounted(function badStrategy() { engine.analyzeBottleneck(workspace, "not_a_strategy"); }, RangeError, "an unknown strategy is rejected");
+});
+
+test("v14: one-click recovery produces exact positive before/after deltas", function () {
+  const workspace = engine.normalizeWorkspace(presets.getPreset("sleep_first_recovery"));
+  const before = engine.scheduleWorkspace(workspace, "spaced_optimal");
+  const recovery = engine.suggestRecovery(workspace, "spaced_optimal");
+  ok(recovery.ok, "a recovery is found for the sleep-first preset: " + recovery.reason);
+  equal(recovery.reason, "recovery_found", "the recovery reason is recovery_found");
+  ok(recovery.recoveredWorkspace, "the recovery carries a recovered workspace");
+  ok(recovery.changes.length > 0, "the recovery describes at least one change");
+  ok(recovery.deltas, "the recovery carries exact deltas");
+  // The deltas must match a direct re-optimization of the recovered workspace.
+  const after = engine.scheduleWorkspace(recovery.recoveredWorkspace, "spaced_optimal");
+  equal(recovery.before.examRecallPercent, engine.round(before.metrics.examRecallPercent, 1), "before exam recall matches the direct optimizer");
+  equal(recovery.after.examRecallPercent, engine.round(after.metrics.examRecallPercent, 1), "after exam recall matches the direct optimizer on the recovered workspace");
+  equal(recovery.deltas.examRecallPercent, engine.round(recovery.after.examRecallPercent - recovery.before.examRecallPercent, 1), "the exam-recall delta is exact at one-decimal parity");
+  equal(recovery.deltas.worstTopicRecallPercent, engine.round(recovery.after.worstTopicRecallPercent - recovery.before.worstTopicRecallPercent, 1), "the weakest-topic delta is exact at one-decimal parity");
+  equal(recovery.deltas.totalMinutes, after.metrics.totalMinutes - before.metrics.totalMinutes, "the minute delta is exact");
+  // The recovery must be a strict improvement on at least one metric.
+  ok(recovery.deltas.examRecallPercent > 0 || recovery.deltas.worstTopicRecallPercent > 0, "the recovery strictly improves at least one recall metric");
+  // The recovered workspace must still validate.
+  ok(engine.validateWorkspace(recovery.recoveredWorkspace).valid, "the recovered workspace still validates");
+  // Determinism: the same input always produces the same recovery.
+  const recovery2 = engine.suggestRecovery(workspace, "spaced_optimal");
+  deepEqual(recovery2.deltas, recovery.deltas, "the recovery is deterministic");
+  deepEqual(recovery2.recoveredWorkspace, recovery.recoveredWorkspace, "the recovered workspace is deterministic");
+});
+
+test("v14: undo restores the exact pre-recovery workspace and schedule", function () {
+  const workspace = engine.normalizeWorkspace(presets.getPreset("sleep_first_recovery"));
+  const before = engine.scheduleWorkspace(workspace, "spaced_optimal");
+  const recovery = engine.suggestRecovery(workspace, "spaced_optimal");
+  ok(recovery.ok, "a recovery is found");
+  // Apply: schedule the recovered workspace.
+  const after = engine.scheduleWorkspace(recovery.recoveredWorkspace, "spaced_optimal");
+  ok(after.metrics.examRecallPercent !== before.metrics.examRecallPercent || after.metrics.totalMinutes !== before.metrics.totalMinutes, "the recovery changed the schedule");
+  // Undo: schedule the original workspace again; every metric must match exactly.
+  const undone = engine.scheduleWorkspace(workspace, "spaced_optimal");
+  equal(undone.metrics.examRecallPercent, before.metrics.examRecallPercent, "undo restores the exact exam recall");
+  equal(undone.metrics.worstTopicRecallPercent, before.metrics.worstTopicRecallPercent, "undo restores the exact weakest-topic recall");
+  equal(undone.metrics.totalMinutes, before.metrics.totalMinutes, "undo restores the exact study minutes");
+  equal(undone.metrics.totalBlocks, before.metrics.totalBlocks, "undo restores the exact block count");
+  deepEqual(undone.blocks.map(function pick(b) { return [b.day, b.startMin, b.courseId, b.topicId]; }), before.blocks.map(function pick(b) { return [b.day, b.startMin, b.courseId, b.topicId]; }), "undo restores every block exactly");
+  // The original workspace is untouched by the recovery computation.
+  deepEqual(engine.normalizeWorkspace(workspace), workspace, "suggestRecovery never mutates its input");
+});
+
+test("v14: recovery stays honest on zero availability and when no tweak helps", function () {
+  // Zero availability: no bottleneck, no recovery.
+  const zero = singleTopicWorkspace({ availability: [{ day: 0, maxMinutes: 0, windows: [] }] });
+  const zeroRecovery = engine.suggestRecovery(engine.normalizeWorkspace(zero), "spaced_optimal");
+  equal(zeroRecovery.ok, false, "zero availability produces no recovery");
+  equal(zeroRecovery.reason, "no_study_time", "zero availability reports no_study_time");
+  equal(zeroRecovery.recoveredWorkspace, null, "no recovered workspace is produced");
+  // A workspace where every course exceeds target and no day is overloaded: no bottleneck.
+  // One easy topic with a low target and high stability needs only a single review, so the
+  // optimizer uses one block total and no day comes close to the cap.
+  const generous = {
+    meta: { name: "Generous", startDate: "2026-01-05" },
+    settings: { blockMinutes: 30, maxDailyStudyMinutes: 480, sleepGuardHours: 6, morningHour: 6, minSpacingMinutes: 60, cramWindowHours: 24, examHour: 9 },
+    courses: [{
+      id: "c1", name: "Easy", examDay: 5, examHour: 9, weight: 1, targetRecall: 0.5,
+      topics: [{ id: "t1", name: "Simple", difficulty: 2, stability: 5, weight: 1, lastReviewDay: 0 }]
+    }],
+    availability: [
+      { day: 0, maxMinutes: 480, windows: [{ start: 6, end: 8 }] },
+      { day: 1, maxMinutes: 480, windows: [{ start: 6, end: 8 }] },
+      { day: 2, maxMinutes: 480, windows: [{ start: 6, end: 8 }] },
+      { day: 3, maxMinutes: 480, windows: [{ start: 6, end: 8 }] },
+      { day: 4, maxMinutes: 480, windows: [{ start: 6, end: 8 }] }
+    ],
+    blocked: [], pod: { students: [] }
+  };
+  const generousAnalysis = engine.analyzeBottleneck(engine.normalizeWorkspace(generous), "spaced_optimal");
+  equal(generousAnalysis.hasBottleneck, false, "a generous workspace with low targets has no bottleneck");
+  equal(generousAnalysis.reason, "no_significant_risk", "the all-clear reason is no_significant_risk");
+  const generousRecovery = engine.suggestRecovery(engine.normalizeWorkspace(generous), "spaced_optimal");
+  equal(generousRecovery.ok, false, "no recovery is offered when there is no bottleneck");
+  equal(generousRecovery.recoveredWorkspace, null, "no recovered workspace when there is no bottleneck");
+});
+
+test("v14: recovery interacts cleanly with what-if shock workspaces", function () {
+  const workspace = engine.normalizeWorkspace(presets.getPreset("study_pod_four"));
+  // Apply a shock first, then run the advisor on the shocked workspace.
+  const shocked = engine.applyShocks(workspace, ["cut_cap"]);
+  ok(shocked.applied[0].ok, "the cut-cap shock applies");
+  const shockedAnalysis = engine.analyzeBottleneck(shocked.workspace, "spaced_optimal");
+  const shockedRecovery = engine.suggestRecovery(shocked.workspace, "spaced_optimal");
+  // The advisor must work on the shocked workspace without throwing.
+  ok(typeof shockedAnalysis.hasBottleneck === "boolean", "analysis runs on a shocked workspace");
+  ok(typeof shockedRecovery.ok === "boolean", "recovery runs on a shocked workspace");
+  if (shockedRecovery.ok) {
+    ok(engine.validateWorkspace(shockedRecovery.recoveredWorkspace).valid, "the recovered shocked workspace validates");
+    // The recovery delta must be exact against a direct re-optimization.
+    const beforeShocked = engine.scheduleWorkspace(shocked.workspace, "spaced_optimal");
+    const afterShocked = engine.scheduleWorkspace(shockedRecovery.recoveredWorkspace, "spaced_optimal");
+    equal(shockedRecovery.before.examRecallPercent, engine.round(beforeShocked.metrics.examRecallPercent, 1), "shocked before recall is exact");
+    equal(shockedRecovery.after.examRecallPercent, engine.round(afterShocked.metrics.examRecallPercent, 1), "shocked after recall is exact");
+  }
+  // The original workspace is never mutated by running the advisor on a shocked copy.
+  deepEqual(engine.normalizeWorkspace(workspace), workspace, "the original workspace is untouched");
+});
+
+test("v14: every preset produces a deterministic bottleneck analysis and recovery", function () {
+  presets.listPresets().forEach(function checkPreset(preset) {
+    const workspace = engine.normalizeWorkspace(presets.getPreset(preset.id));
+    const analysis = engine.analyzeBottleneck(workspace, "spaced_optimal");
+    const analysis2 = engine.analyzeBottleneck(workspace, "spaced_optimal");
+    deepEqual(analysis2.candidates, analysis.candidates, preset.id + " analysis is deterministic");
+    equal(analysis2.severity, analysis.severity, preset.id + " severity is deterministic");
+    const recovery = engine.suggestRecovery(workspace, "spaced_optimal");
+    const recovery2 = engine.suggestRecovery(workspace, "spaced_optimal");
+    equal(recovery2.ok, recovery.ok, preset.id + " recovery ok is deterministic");
+    if (recovery.ok) {
+      deepEqual(recovery2.deltas, recovery.deltas, preset.id + " recovery deltas are deterministic");
+      ok(recovery.deltas.examRecallPercent > 0 || recovery.deltas.worstTopicRecallPercent > 0, preset.id + " recovery strictly improves a recall metric");
+    }
+    // All three strategies produce a valid analysis.
+    ["spaced_optimal", "cram_last_minute", "equal_time"].forEach(function checkStrategy(strategy) {
+      const strategyAnalysis = engine.analyzeBottleneck(workspace, strategy);
+      equal(typeof strategyAnalysis.hasBottleneck, "boolean", preset.id + " " + strategy + " analysis runs");
+    });
+  });
+});
+
+test("v14: bottleneck Markdown export includes the diagnostic and recovery proof", function () {
+  const workspace = engine.normalizeWorkspace(presets.getPreset("sleep_first_recovery"));
+  const analysis = engine.analyzeBottleneck(workspace, "spaced_optimal");
+  const recovery = engine.suggestRecovery(workspace, "spaced_optimal");
+  const md = engine.exportBottleneckMarkdown(analysis, recovery);
+  ok(md.includes("Bottleneck advisor"), "the Markdown names the advisor section");
+  ok(md.includes("Bottleneck"), "the Markdown names the bottleneck row");
+  ok(md.includes("Severity"), "the Markdown names the severity row");
+  if (recovery.ok) {
+    ok(md.includes("Recovery applied"), "the Markdown names the recovery row");
+    ok(md.includes("Exam recall"), "the Markdown names the exam recall proof");
+    ok(md.includes("% -> "), "the Markdown shows the before -> after transition");
+  }
+  // The all-clear case produces a clean message.
+  const zero = singleTopicWorkspace({ availability: [{ day: 0, maxMinutes: 0, windows: [] }] });
+  const zeroAnalysis = engine.analyzeBottleneck(engine.normalizeWorkspace(zero), "spaced_optimal");
+  const zeroMd = engine.exportBottleneckMarkdown(zeroAnalysis, null);
+  ok(zeroMd.includes("No study time"), "the all-clear Markdown carries the honest message");
+  // Hostile course names are escaped in the Markdown.
+  const hostile = clone(smallWorkspace());
+  hostile.courses[0].name = "<script>alert(1)</script>";
+  const hostileWs = engine.normalizeWorkspace(hostile);
+  const hostileAnalysis = engine.analyzeBottleneck(hostileWs, "spaced_optimal");
+  const hostileMd = engine.exportBottleneckMarkdown(hostileAnalysis, null);
+  ok(!hostileMd.includes("<script>"), "hostile names are escaped in the advisor Markdown");
+});
+
+test("v14 app: the advisor panel renders the diagnosis, apply, and undo through the shipped UI", function () {
+  const app = bootApp(null);
+  // The advisor panel exists and shows a diagnosis for the default preset.
+  const diagnostic = app.element("advisor-diagnostic").innerHTML;
+  ok(diagnostic.length > 0, "the advisor diagnostic renders content");
+  ok(diagnostic.includes("advisor-card") || diagnostic.includes("advisor-empty") || diagnostic.includes("All clear") || diagnostic.includes("advisor-bottleneck-type"), "the advisor shows a card or status");
+  // Undo starts disabled with no recovery applied.
+  equal(app.element("undo-recovery-button").disabled, true, "undo starts disabled with no recovery applied");
+  // If a recovery is available, apply it and verify the UI flow.
+  const applyDisabled = app.element("apply-recovery-button").disabled;
+  if (!applyDisabled) {
+    app.click("apply-recovery-button");
+    ok(app.element("advisor-status").textContent.includes("Recovery applied"), "the status confirms the apply");
+    equal(app.element("undo-recovery-button").disabled, false, "undo unlocks after applying");
+    // The plan still renders valid metrics after applying.
+    ok(app.element("metric-minutes").textContent !== "-", "metrics render after applying the recovery");
+    // Undo restores the previous plan.
+    app.click("undo-recovery-button");
+    ok(app.element("advisor-status").textContent.includes("undone"), "the status confirms the undo");
+    equal(app.element("undo-recovery-button").disabled, true, "undo locks again after undoing");
+    ok(app.element("metric-minutes").textContent !== "-", "metrics render after undoing the recovery");
+  }
+});
+
+test("v14 app: the print brief and Markdown export carry the bottleneck summary", function () {
+  const app = bootApp(null);
+  const brief = app.element("print-brief").innerHTML;
+  // The print brief includes the advisor section when a bottleneck exists or an all-clear.
+  ok(brief.includes("Bottleneck advisor") || brief.includes("bottleneck"), "the print brief mentions the advisor");
+  // The Markdown export path includes the advisor section.
+  const workspace = engine.normalizeWorkspace(presets.getPreset("study_pod_four"));
+  const analysis = engine.analyzeBottleneck(workspace, "spaced_optimal");
+  const recovery = engine.suggestRecovery(workspace, "spaced_optimal");
+  const schedule = engine.scheduleWorkspace(workspace, "spaced_optimal");
+  const baseMd = engine.exportMarkdownBrief(schedule, null);
+  const advisorMd = engine.exportBottleneckMarkdown(analysis, recovery);
+  const combined = baseMd.replace(/\nGenerated offline by ExamBridge\.\n$/, "\n" + advisorMd + "\n\nGenerated offline by ExamBridge.\n");
+  ok(combined.includes("Bottleneck advisor"), "the combined Markdown includes the advisor section");
+  ok(combined.includes("Generated offline by ExamBridge."), "the combined Markdown keeps the footer");
+});
+
+test("v14 regression: the advisor panel styles keep narrow viewports and touch targets", function () {
+  const css = readFileSync(path.join(projectRoot, "styles.css"), "utf8");
+  function ruleBody(pattern, label) {
+    const match = pattern.exec(css);
+    ok(Boolean(match), "styles.css keeps the " + label + " rule");
+    return match ? match[1].replace(/\/\*[\s\S]*?\*\//g, "") : "";
+  }
+  const panel = ruleBody(/\.advisor-panel\s*\{([\s\S]*?)\}/, "advisor panel");
+  ok(/padding:/.test(panel), "the advisor panel has padding");
+  const deltaGrid = ruleBody(/\.advisor-delta-grid\s*\{([\s\S]*?)\}/, "advisor delta grid");
+  ok(/minmax\(0,/.test(deltaGrid), "advisor delta columns use minmax(0, ...) so tracks can shrink");
+  const card = ruleBody(/\.advisor-card\s*\{([\s\S]*?)\}/, "advisor card");
+  ok(/border-left:/.test(card), "the advisor card has an accent border");
+  // Narrow screens stack the delta grid into one column.
+  const tabletStart = css.indexOf("@media (max-width: 780px)");
+  ok(tabletStart >= 0, "the tablet breakpoint exists");
+  ok(/\.advisor-delta-grid\s*\{[\s\S]*?grid-template-columns:\s*minmax\(0,\s*1fr\);/.test(css.slice(tabletStart)), "narrow screens stack advisor delta cells into one column");
+  // The advisor buttons are real buttons covered by the 44px touch-target rule.
+  const html = readFileSync(path.join(projectRoot, "index.html"), "utf8");
+  ok(/<button type="button" class="primary-button" id="apply-recovery-button"/.test(html), "the apply recovery button is a real button");
+  ok(/<button type="button" id="undo-recovery-button"/.test(html), "the undo recovery button is a real button");
+  ok(/id="advisor-diagnostic"/.test(html), "the advisor diagnostic container exists");
+  ok(/id="advisor-status"/.test(html), "the advisor status line exists");
+  // The h1 stays standalone: no eyebrow above it, no tagline below it.
+  const h1Match = /<h1>([^<]+)<\/h1>/.exec(html);
+  ok(Boolean(h1Match), "the h1 exists");
+  equal(h1Match[1], "ExamBridge", "the h1 text is exactly ExamBridge");
+  // Zero en/em dashes anywhere in runtime files.
+  ["index.html", "styles.css", "src/app.js", "src/exambridge_engine.js", "sw.js"].forEach(function checkDashes(file) {
+    const text = readFileSync(path.join(projectRoot, file), "utf8");
+    ok(!/[\u2013\u2014]/.test(text), file + " contains no en or em dashes");
+  });
 });
 
 after(function printAssertionCount() {

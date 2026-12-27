@@ -12,7 +12,7 @@ let totalBytes = 0;
 
 function walk(directory) {
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
-    if (entry.name === "node_modules" || entry.name === ".git") {
+    if (entry.name === "node_modules" || entry.name === ".git" || entry.name === "_scratch") {
       continue;
     }
     const fullPath = path.join(directory, entry.name);

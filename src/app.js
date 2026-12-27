@@ -105,7 +105,11 @@
     shockStatus: document.getElementById("shock-status"),
     copyShareLinkButton: document.getElementById("copy-share-link-button"),
     shareLinkOutput: document.getElementById("share-link-output"),
-    shareStatus: document.getElementById("share-status")
+    shareStatus: document.getElementById("share-status"),
+    advisorDiagnostic: document.getElementById("advisor-diagnostic"),
+    applyRecoveryButton: document.getElementById("apply-recovery-button"),
+    undoRecoveryButton: document.getElementById("undo-recovery-button"),
+    advisorStatus: document.getElementById("advisor-status")
   };
 
   const state = {
@@ -153,6 +157,11 @@
   let shockPreview = null;
   // A decoded #plan= share link waiting for the student to load or dismiss it.
   let pendingPlanShare = null;
+  // Bottleneck advisor (v14): the latest analysis and recovery preview for the active
+  // workspace, plus the pre-recovery workspace snapshot that Undo restores.
+  let advisorAnalysis = null;
+  let advisorRecovery = null;
+  let preRecoveryWorkspace = null;
 
   function escapeHtml(value) {
     return String(value == null ? "" : value)
@@ -397,6 +406,9 @@
   }
 
   function recompute(renderEditors) {
+    // Any recompute from a non-recovery path clears the undo snapshot; applyRecovery
+    // re-snapshots after calling recompute so Undo stays available only for the recovery.
+    preRecoveryWorkspace = null;
     const validation = engine.validateWorkspace(state.workspace);
     const draftErrors = podDraftErrorList();
     if (!validation.valid || draftErrors.length) {
@@ -423,6 +435,7 @@
       elements.podMatchList.innerHTML = "";
       persistState();
       refreshShockPreview();
+      refreshAdvisor();
       return;
     }
     state.workspace = validation.workspace;
@@ -448,13 +461,14 @@
     drawRecallCurve();
     drawPodMap();
     renderDayInspector();
+    refreshShockPreview();
+    refreshAdvisor();
     renderPrintBrief();
     if (renderEditors) {
       renderCourseEditor();
       renderPodEditor();
     }
     persistState();
-    refreshShockPreview();
   }
 
   function renderValidation(errors) {
@@ -2184,6 +2198,148 @@
     elements.shockStatus.textContent = "Stress test cleared. Your workspace was never changed.";
   }
 
+  function bottleneckTypeLabel(type) {
+    if (type === "under_reviewed_high_weight") {
+      return "Under-reviewed high-weight exam";
+    }
+    if (type === "forgetting_cliff") {
+      return "Forgetting cliff before exam";
+    }
+    if (type === "overloaded_day") {
+      return "Overloaded study day";
+    }
+    return String(type || "").replace(/_/g, " ");
+  }
+
+  function signedDelta(value, suffix) {
+    const rounded = Math.round(value * 10) / 10;
+    const sign = rounded > 0 ? "+" : "";
+    const cls = rounded > 0 ? "positive" : (rounded < 0 ? "negative" : "neutral");
+    return "<span class='advisor-delta-change " + cls + "'>" + sign + rounded.toFixed(1) + (suffix || "%") + "</span>";
+  }
+
+  function advisorDeltaCell(label, beforeText, afterText, deltaHtml) {
+    return "<div class='advisor-delta-cell'>" +
+      "<span class='advisor-delta-label'>" + escapeHtml(label) + "</span>" +
+      "<span class='advisor-delta-values'>" + escapeHtml(beforeText) + " \u2192 " + escapeHtml(afterText) + "</span>" +
+      deltaHtml +
+      "</div>";
+  }
+
+  function renderAdvisorPanel() {
+    if (draftInvalid || !lastValidWorkspace) {
+      elements.advisorDiagnostic.innerHTML = "<p class='advisor-empty'>Fix the highlighted entries to run the bottleneck diagnosis.</p>";
+      elements.applyRecoveryButton.disabled = true;
+      elements.undoRecoveryButton.disabled = !preRecoveryWorkspace;
+      return;
+    }
+    if (!advisorAnalysis) {
+      elements.advisorDiagnostic.innerHTML = "<p class='advisor-empty'>Building the bottleneck diagnosis...</p>";
+      elements.applyRecoveryButton.disabled = true;
+      elements.undoRecoveryButton.disabled = !preRecoveryWorkspace;
+      return;
+    }
+    const analysis = advisorAnalysis;
+    if (!analysis.hasBottleneck) {
+      elements.advisorDiagnostic.innerHTML = "<div class='advisor-card advisor-clear'>" +
+        "<span class='advisor-bottleneck-type'>All clear</span>" +
+        "<p class='advisor-detail'>" + escapeHtml(analysis.message) + "</p>" +
+        "</div>";
+      elements.applyRecoveryButton.disabled = true;
+      elements.undoRecoveryButton.disabled = !preRecoveryWorkspace;
+      return;
+    }
+    let html = "<div class='advisor-card'>" +
+      "<span class='advisor-bottleneck-type'>" + escapeHtml(bottleneckTypeLabel(analysis.reason)) + "</span>" +
+      "<p class='advisor-detail'>" + escapeHtml(analysis.detail) + "</p>" +
+      "<p class='advisor-severity'>Severity " + analysis.severity + " of " + analysis.candidates.length + " finding" + (analysis.candidates.length === 1 ? "" : "s") + "</p>";
+    if (advisorRecovery && advisorRecovery.ok && advisorRecovery.deltas) {
+      const d = advisorRecovery.deltas;
+      const b = advisorRecovery.before;
+      const a = advisorRecovery.after;
+      html += "<div class='advisor-delta-grid'>" +
+        advisorDeltaCell("Exam recall", percent(b.examRecallPercent), percent(a.examRecallPercent), signedDelta(d.examRecallPercent)) +
+        advisorDeltaCell("Weakest topic", percent(b.worstTopicRecallPercent), percent(a.worstTopicRecallPercent), signedDelta(d.worstTopicRecallPercent)) +
+        (d.bottleneckCourseRecallPercent != null
+          ? advisorDeltaCell("Bottleneck course", percent(b.bottleneckCourseRecallPercent), percent(a.bottleneckCourseRecallPercent), signedDelta(d.bottleneckCourseRecallPercent))
+          : advisorDeltaCell("Study time", b.totalMinutes + " min", a.totalMinutes + " min", signedDelta(d.totalMinutes, " min"))) +
+        "</div>";
+      html += "<p class='advisor-recovery-note'>" + escapeHtml(advisorRecovery.message) + "</p>";
+    } else if (advisorRecovery && !advisorRecovery.ok) {
+      html += "<p class='advisor-recovery-note'>" + escapeHtml(advisorRecovery.message) + "</p>";
+      if (advisorRecovery.attempts && advisorRecovery.attempts.length) {
+        html += "<ul class='advisor-attempts'>" + advisorRecovery.attempts.slice(0, 4).map(function attemptItem(attempt) {
+          return "<li>" + escapeHtml(attempt.description) + ": " + (attempt.ok ? "no recall gain" : escapeHtml(attempt.error || "not applicable")) + "</li>";
+        }).join("") + "</ul>";
+      }
+    }
+    html += "</div>";
+    elements.advisorDiagnostic.innerHTML = html;
+    elements.applyRecoveryButton.disabled = !(advisorRecovery && advisorRecovery.ok && advisorRecovery.recoveredWorkspace);
+    elements.undoRecoveryButton.disabled = !preRecoveryWorkspace;
+  }
+
+  // Runs the deterministic bottleneck analysis and recovery search on the current valid
+  // workspace. Called on every recompute and strategy change so the diagnosis always
+  // describes the plan the student is looking at.
+  function refreshAdvisor() {
+    if (draftInvalid || !lastValidWorkspace) {
+      advisorAnalysis = null;
+      advisorRecovery = null;
+      renderAdvisorPanel();
+      return;
+    }
+    try {
+      advisorAnalysis = engine.analyzeBottleneck(state.workspace, state.strategy);
+      advisorRecovery = analysisHasRecoveryTarget(advisorAnalysis)
+        ? engine.suggestRecovery(state.workspace, state.strategy)
+        : null;
+      elements.advisorStatus.textContent = "";
+    } catch (error) {
+      advisorAnalysis = null;
+      advisorRecovery = null;
+      elements.advisorStatus.textContent = "The bottleneck advisor could not run: " + error.message;
+    }
+    renderAdvisorPanel();
+  }
+
+  function analysisHasRecoveryTarget(analysis) {
+    return analysis && analysis.hasBottleneck;
+  }
+
+  function applyRecovery() {
+    if (!advisorRecovery || !advisorRecovery.ok || !advisorRecovery.recoveredWorkspace) {
+      return;
+    }
+    // Snapshot through the engine, not the local clone helper: the engine returns a
+    // host-realm object that validateWorkspace accepts on the way back, while a local
+    // JSON clone would carry this realm's Object.prototype and fail the plain-object check.
+    const snapshot = engine.normalizeWorkspace(state.workspace);
+    const message = advisorRecovery.message;
+    state.workspace = advisorRecovery.recoveredWorkspace;
+    markUserEdit();
+    renderCourseEditor();
+    renderPodEditor();
+    recompute(false);
+    // recompute cleared the snapshot; restore it now so Undo stays available.
+    preRecoveryWorkspace = snapshot;
+    renderAdvisorPanel();
+    elements.advisorStatus.textContent = "Recovery applied. " + message + " Undo restores the previous plan exactly.";
+  }
+
+  function undoRecovery() {
+    if (!preRecoveryWorkspace) {
+      return;
+    }
+    state.workspace = preRecoveryWorkspace;
+    preRecoveryWorkspace = null;
+    markUserEdit();
+    renderCourseEditor();
+    renderPodEditor();
+    recompute(false);
+    elements.advisorStatus.textContent = "Recovery undone. Your previous plan is restored exactly.";
+  }
+
   function copyShareLink() {
     const validation = engine.validateWorkspace(state.workspace);
     if (!validation.valid || podDraftErrorList().length) {
@@ -2314,7 +2470,15 @@
   }
 
   function markdownForActivePlan() {
-    return activeResult ? engine.exportMarkdownBrief(activeResult, podResult) : "";
+    if (!activeResult) {
+      return "";
+    }
+    const base = engine.exportMarkdownBrief(activeResult, podResult);
+    if (!advisorAnalysis) {
+      return base;
+    }
+    const advisorMd = engine.exportBottleneckMarkdown(advisorAnalysis, advisorRecovery);
+    return base.replace(/\nGenerated offline by ExamBridge\.\n$/, "\n" + advisorMd + "\n\nGenerated offline by ExamBridge.\n");
   }
 
   function renderPrintBrief() {
@@ -2354,12 +2518,30 @@
       podResult.teachingLoads.map(function loadRow(load) {
         return "<tr><td>" + escapeHtml(load.name) + "</td><td>" + load.teachingMinutes + " min</td><td>" + load.learningMinutes + " min</td></tr>";
       }).join("") + "</tbody></table>" : "";
+    let advisorPrint = "";
+    if (advisorAnalysis && advisorAnalysis.hasBottleneck) {
+      advisorPrint = "<h2>Bottleneck advisor</h2>" +
+        "<p><strong>" + escapeHtml(bottleneckTypeLabel(advisorAnalysis.reason)) + "</strong> (severity " + advisorAnalysis.severity + "): " + escapeHtml(advisorAnalysis.detail) + "</p>";
+      if (advisorRecovery && advisorRecovery.ok && advisorRecovery.deltas) {
+        const d = advisorRecovery.deltas;
+        advisorPrint += "<p>Recovery: " + escapeHtml(advisorRecovery.message) + " Exam recall " +
+          percent(advisorRecovery.before.examRecallPercent) + " to " + percent(advisorRecovery.after.examRecallPercent) +
+          " (" + (d.examRecallPercent >= 0 ? "+" : "") + d.examRecallPercent.toFixed(1) + "%), weakest topic " +
+          percent(advisorRecovery.before.worstTopicRecallPercent) + " to " + percent(advisorRecovery.after.worstTopicRecallPercent) +
+          " (" + (d.worstTopicRecallPercent >= 0 ? "+" : "") + d.worstTopicRecallPercent.toFixed(1) + "%).</p>";
+      } else if (advisorRecovery && !advisorRecovery.ok) {
+        advisorPrint += "<p>" + escapeHtml(advisorRecovery.message) + "</p>";
+      }
+    } else if (advisorAnalysis) {
+      advisorPrint = "<h2>Bottleneck advisor</h2><p>" + escapeHtml(advisorAnalysis.message) + "</p>";
+    }
     elements.printBrief.innerHTML = "<h1>ExamBridge Study Brief</h1>" +
       "<div><strong>" + escapeHtml(state.workspace.meta.name || "Finals week") + "</strong> | " + escapeHtml(strategyName(state.strategy)) + " | Start " + escapeHtml(state.workspace.meta.startDate) + "</div>" +
       "<div class='print-metrics'>" + metrics.map(function metricHtml(item) {
         return "<div class='print-metric'><strong>" + item[1] + "</strong><br>" + item[0] + "</div>";
       }).join("") + "</div>" +
       "<h2>Course forecast</h2><table><thead><tr><th>Course</th><th>Exam</th><th>Recall</th><th>Target</th></tr></thead><tbody>" + courseRows + "</tbody></table>" +
+      advisorPrint +
       podPrint +
       "<h2>Study blocks</h2><table><thead><tr><th>Date</th><th>Day</th><th>Focused plan</th></tr></thead><tbody>" + blockRows + "</tbody></table>";
   }
@@ -2402,6 +2584,7 @@
         renderDayInspector();
         renderPrintBrief();
         refreshShockPreview();
+        refreshAdvisor();
         persistState();
       });
     });
@@ -2574,6 +2757,8 @@
     elements.shockToggles.addEventListener("click", handleShockToggle);
     elements.applyShockButton.addEventListener("click", applyShockToWorkspace);
     elements.clearShockButton.addEventListener("click", clearShockTest);
+    elements.applyRecoveryButton.addEventListener("click", applyRecovery);
+    elements.undoRecoveryButton.addEventListener("click", undoRecovery);
     elements.copyShareLinkButton.addEventListener("click", copyShareLink);
     elements.planShareBanner.addEventListener("click", handlePlanShareClick);
     window.addEventListener("hashchange", readPlanShareFromLocation);

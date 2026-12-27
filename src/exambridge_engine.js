@@ -4171,6 +4171,410 @@
     return decodePlanShare(match[1]);
   }
 
+  // Bottleneck & One-Click Recovery Advisor (v14). Every number below comes from the same
+  // deterministic recall engine and optimizer the planner itself uses; nothing is estimated
+  // or fabricated. The advisor runs the real schedule, finds the single highest-risk
+  // bottleneck, then tries deterministic workspace tweaks and keeps only a tweak whose
+  // re-optimized plan shows an exact positive recall delta.
+
+  const BOTTLENECK_TYPES = Object.freeze([
+    "under_reviewed_high_weight",
+    "forgetting_cliff",
+    "overloaded_day"
+  ]);
+
+  // Runs the real optimizer and scores every candidate bottleneck. Recall deficits dominate
+  // overload warnings by construction: a course below target always outranks a heavy day.
+  function analyzeBottleneck(inputWorkspace, strategy) {
+    const workspace = normalizeWorkspace(inputWorkspace);
+    const chosenStrategy = strategy || "spaced_optimal";
+    if (!["spaced_optimal", "cram_last_minute", "equal_time"].includes(chosenStrategy)) {
+      throw new RangeError("strategy must be spaced_optimal, cram_last_minute, or equal_time");
+    }
+    const schedule = scheduleWorkspace(workspace, chosenStrategy);
+    if (schedule.metrics.totalMinutes === 0) {
+      return {
+        hasBottleneck: false,
+        reason: "no_study_time",
+        strategy: chosenStrategy,
+        severity: 0,
+        message: "No study time is scheduled, so there is no plan to diagnose. Add free windows or raise the daily cap first.",
+        detail: "",
+        courseId: null,
+        courseName: null,
+        topicId: null,
+        topicName: null,
+        examDay: null,
+        day: null,
+        recallPercent: null,
+        targetPercent: null,
+        candidates: [],
+        schedule
+      };
+    }
+
+    const courseById = new Map(workspace.courses.map(function pair(course) { return [course.id, course]; }));
+    const candidates = [];
+
+    // Candidate A: under-reviewed high-weight course, scored by weighted target gap.
+    schedule.courseOutcomes.forEach(function eachCourse(course) {
+      const gap = course.targetRecall - course.recall;
+      if (gap > EPSILON) {
+        candidates.push({
+          type: "under_reviewed_high_weight",
+          severity: gap * course.weight * 100,
+          courseId: course.id,
+          courseName: course.name,
+          topicId: null,
+          topicName: null,
+          examDay: course.examDay,
+          day: null,
+          recallPercent: round(course.recall * 100, 1),
+          targetPercent: round(course.targetRecall * 100, 1),
+          detail: course.name + " exam on day " + course.examDay + " is predicted at " + round(course.recall * 100, 1) + "% recall against a " + round(course.targetRecall * 100, 0) + "% target, a " + round(gap * 100, 1) + " point gap on a course weighted " + course.weight + "."
+        });
+      }
+    });
+
+    // Candidate B: forgetting cliff, a topic whose recall decays hard between its last
+    // review and the exam. Requires both real decay (elapsed beyond 1.5 stability) and a
+    // real target deficit, so a well-reviewed topic never raises a false alarm.
+    schedule.topicOutcomes.forEach(function eachTopic(topic) {
+      const courseId = topic.key.split("::")[0];
+      const course = courseById.get(courseId);
+      const stability = Math.max(topic.finalStability, MIN_STABILITY_DAYS);
+      const decayRatio = topic.daysSinceReview / stability;
+      const deficit = topic.targetRecall - topic.examRecall;
+      if (decayRatio > 1.5 && deficit > EPSILON) {
+        candidates.push({
+          type: "forgetting_cliff",
+          severity: deficit * topic.weight * 100 * Math.min(decayRatio / 3, 2),
+          courseId,
+          courseName: course ? course.name : courseId,
+          topicId: topic.id,
+          topicName: topic.name,
+          examDay: course ? course.examDay : null,
+          day: null,
+          recallPercent: round(topic.examRecall * 100, 1),
+          targetPercent: round(topic.targetRecall * 100, 1),
+          detail: topic.name + " (" + (course ? course.name : courseId) + ") was last reviewed " + round(topic.daysSinceReview, 1) + " days before the exam with stability " + round(stability, 1) + " days, so predicted recall decays to " + round(topic.examRecall * 100, 1) + "%."
+        });
+      }
+    });
+
+    // Candidate C: overloaded day at or above 85% of the daily cap. Severity is capped
+    // at 0.5 so any real recall deficit (however small) always outranks a heavy day.
+    const cap = workspace.settings.maxDailyStudyMinutes;
+    schedule.metrics.dailyLoads.forEach(function eachLoad(load, day) {
+      if (load > 0 && cap > 0 && load >= cap * 0.85) {
+        candidates.push({
+          type: "overloaded_day",
+          severity: Math.min((load / cap - 0.8) * 2, 0.5),
+          courseId: null,
+          courseName: null,
+          topicId: null,
+          topicName: null,
+          examDay: null,
+          day,
+          recallPercent: null,
+          targetPercent: null,
+          detail: "Day " + day + " carries " + load + " of " + cap + " allowed minutes (" + Math.round(load / cap * 100) + "% of the daily cap), leaving no slack for a missed block."
+        });
+      }
+    });
+
+    if (!candidates.length) {
+      return {
+        hasBottleneck: false,
+        reason: "no_significant_risk",
+        strategy: chosenStrategy,
+        severity: 0,
+        message: "No significant bottleneck found. Every course meets its recall target and no study day is overloaded.",
+        detail: "",
+        courseId: null,
+        courseName: null,
+        topicId: null,
+        topicName: null,
+        examDay: null,
+        day: null,
+        recallPercent: null,
+        targetPercent: null,
+        candidates: [],
+        schedule
+      };
+    }
+
+    candidates.sort(function bySeverity(a, b) {
+      return b.severity - a.severity ||
+        a.type.localeCompare(b.type) ||
+        String(a.courseId || "").localeCompare(String(b.courseId || "")) ||
+        String(a.topicId || "").localeCompare(String(b.topicId || "")) ||
+        (a.day || 0) - (b.day || 0);
+    });
+    const top = candidates[0];
+    return {
+      hasBottleneck: true,
+      reason: top.type,
+      strategy: chosenStrategy,
+      severity: round(top.severity, 2),
+      message: top.detail,
+      detail: top.detail,
+      courseId: top.courseId,
+      courseName: top.courseName,
+      topicId: top.topicId,
+      topicName: top.topicName,
+      examDay: top.examDay,
+      day: top.day,
+      recallPercent: top.recallPercent,
+      targetPercent: top.targetPercent,
+      candidates: candidates.map(function publicCandidate(candidate) {
+        return {
+          type: candidate.type,
+          severity: round(candidate.severity, 2),
+          detail: candidate.detail
+        };
+      }),
+      schedule
+    };
+  }
+
+  // Compact before/after metrics for the recovery proof, at the same one-decimal precision
+  // the metric cards show.
+  function recoveryMetrics(schedule, analysis) {
+    const summary = {
+      examRecallPercent: round(schedule.metrics.examRecallPercent, 1),
+      worstTopicRecallPercent: round(schedule.metrics.worstTopicRecallPercent, 1),
+      totalMinutes: schedule.metrics.totalMinutes,
+      totalBlocks: schedule.metrics.totalBlocks,
+      bottleneckCourseRecallPercent: null
+    };
+    if (analysis && analysis.courseId) {
+      const course = schedule.courseOutcomes.find(function findCourse(item) { return item.id === analysis.courseId; });
+      if (course) {
+        summary.bottleneckCourseRecallPercent = round(course.recall * 100, 1);
+      }
+    }
+    return summary;
+  }
+
+  // The exam day a recovery should target. Recall bottlenecks point at their own course
+  // exam; an overloaded day points at the soonest exam still ahead of it.
+  function recoveryTargetExamDay(workspace, analysis) {
+    if (analysis.examDay != null) {
+      return analysis.examDay;
+    }
+    if (analysis.day != null) {
+      let soonest = null;
+      workspace.courses.forEach(function eachCourse(course) {
+        if (course.examDay > analysis.day && (soonest === null || course.examDay < soonest)) {
+          soonest = course.examDay;
+        }
+      });
+      return soonest;
+    }
+    return null;
+  }
+
+  // Tries deterministic workspace tweaks that could add review capacity before the
+  // bottleneck exam, re-runs the real optimizer on each, and keeps only tweaks whose
+  // exact recomputed recall delta is positive. Returns the best one, or an honest
+  // not-ok result when no tweak helps.
+  function suggestRecovery(inputWorkspace, strategy) {
+    const workspace = normalizeWorkspace(inputWorkspace);
+    const chosenStrategy = strategy || "spaced_optimal";
+    const analysis = analyzeBottleneck(workspace, chosenStrategy);
+    const base = {
+      analysis,
+      strategy: chosenStrategy,
+      before: analysis.schedule ? recoveryMetrics(analysis.schedule, analysis) : null,
+      after: null,
+      deltas: null,
+      recoveredWorkspace: null,
+      changes: [],
+      attempts: []
+    };
+    if (!analysis.hasBottleneck) {
+      return Object.assign({}, base, { ok: false, reason: analysis.reason, message: analysis.message });
+    }
+
+    const before = analysis.schedule;
+    const beforeMetrics = recoveryMetrics(before, analysis);
+    const blockMinutes = workspace.settings.blockMinutes;
+    const blockHours = blockMinutes / 60;
+    const targetExamDay = recoveryTargetExamDay(workspace, analysis);
+    const progress = workspace.progress || emptyProgress();
+    const cutoffHour = sleepCutoffHour(workspace.settings);
+    const attempts = [];
+
+    function tryModification(kind, day, description, mutate) {
+      const modified = JSON.parse(JSON.stringify(workspace));
+      mutate(modified);
+      const validation = validateWorkspace(modified);
+      if (!validation.valid) {
+        attempts.push({ kind, day, description, ok: false, error: validation.errors[0] || "invalid workspace", deltaExamRecall: 0, deltaWorstTopic: 0 });
+        return;
+      }
+      const after = scheduleWorkspace(validation.workspace, chosenStrategy);
+      const afterMetrics = recoveryMetrics(after, analysis);
+      const deltaExam = round(afterMetrics.examRecallPercent - beforeMetrics.examRecallPercent, 4);
+      const deltaWorst = round(afterMetrics.worstTopicRecallPercent - beforeMetrics.worstTopicRecallPercent, 4);
+      attempts.push({
+        kind,
+        day,
+        description,
+        ok: true,
+        workspace: validation.workspace,
+        after,
+        afterMetrics,
+        deltaExamRecall: deltaExam,
+        deltaWorstTopic: deltaWorst
+      });
+    }
+
+    if (targetExamDay != null) {
+      // Work backwards from the exam: the closest slack day usually helps most.
+      for (let day = targetExamDay - 1; day >= 0; day -= 1) {
+        if (day < progress.replanFromDay || progress.skippedDays.includes(day)) {
+          continue;
+        }
+        const entry = workspace.availability.find(function findEntry(item) { return item.day === day; });
+        if (!entry) {
+          continue;
+        }
+        const effectiveCap = Math.min(workspace.settings.maxDailyStudyMinutes, entry.maxMinutes);
+
+        // Tweak 1: extend the last availability window by up to one block inside the sleep
+        // cutoff, raising the day and global caps too when they would block the new slot.
+        if (entry.windows.length) {
+          const lastWindow = entry.windows[entry.windows.length - 1];
+          const roomHours = cutoffHour - lastWindow.end;
+          if (roomHours >= blockHours - EPSILON) {
+            const extendHours = Math.min(blockHours, roomHours);
+            tryModification("extend_availability", day,
+              "Extended day " + day + " study window by " + Math.round(extendHours * 60) + " minutes before the day " + targetExamDay + " exam",
+              function extend(modified) {
+                const modEntry = modified.availability.find(function findEntry(item) { return item.day === day; });
+                const modLast = modEntry.windows[modEntry.windows.length - 1];
+                modLast.end = round(modLast.end + extendHours, 4);
+                const currentCap = Math.min(modified.settings.maxDailyStudyMinutes, modEntry.maxMinutes);
+                if (currentCap < effectiveCap + blockMinutes) {
+                  modEntry.maxMinutes = Math.max(modEntry.maxMinutes, effectiveCap + blockMinutes);
+                  modified.settings.maxDailyStudyMinutes = Math.max(modified.settings.maxDailyStudyMinutes, effectiveCap + blockMinutes);
+                }
+              });
+          }
+        }
+
+        // Tweak 2: raise the day cap by one block when free windows already have unused room
+        // and the global cap allows it.
+        if (entry.maxMinutes < workspace.settings.maxDailyStudyMinutes) {
+          tryModification("raise_daily_cap", day,
+            "Raised day " + day + " cap by " + blockMinutes + " minutes to use existing free time before the day " + targetExamDay + " exam",
+            function raiseCap(modified) {
+              const modEntry = modified.availability.find(function findEntry(item) { return item.day === day; });
+              modEntry.maxMinutes = Math.min(workspace.settings.maxDailyStudyMinutes, modEntry.maxMinutes + blockMinutes);
+            });
+        }
+
+        // Tweak 3: raise the global daily cap by one block so every day can breathe.
+        if (workspace.settings.maxDailyStudyMinutes < 720) {
+          tryModification("raise_global_cap", day,
+            "Raised the daily study cap by " + blockMinutes + " minutes so day " + day + " can fit one more block before the day " + targetExamDay + " exam",
+            function raiseGlobal(modified) {
+              modified.settings.maxDailyStudyMinutes = Math.min(720, modified.settings.maxDailyStudyMinutes + blockMinutes);
+              const modEntry = modified.availability.find(function findEntry(item) { return item.day === day; });
+              if (modEntry.maxMinutes < modified.settings.maxDailyStudyMinutes) {
+                modEntry.maxMinutes = Math.min(modified.settings.maxDailyStudyMinutes, modEntry.maxMinutes + blockMinutes);
+              }
+            });
+        }
+      }
+    }
+
+    const publicAttempts = attempts.map(function publicAttempt(attempt) {
+      return {
+        kind: attempt.kind,
+        day: attempt.day,
+        description: attempt.description,
+        ok: attempt.ok,
+        deltaExamRecall: attempt.deltaExamRecall,
+        deltaWorstTopic: attempt.deltaWorstTopic,
+        error: attempt.error || null
+      };
+    });
+
+    const positive = attempts.filter(function isPositive(attempt) {
+      return attempt.ok && (attempt.deltaExamRecall > EPSILON || attempt.deltaWorstTopic > EPSILON);
+    });
+    positive.sort(function byBestDelta(a, b) {
+      const scoreA = a.deltaExamRecall + a.deltaWorstTopic;
+      const scoreB = b.deltaExamRecall + b.deltaWorstTopic;
+      return scoreB - scoreA ||
+        a.kind.localeCompare(b.kind) ||
+        b.day - a.day;
+    });
+
+    if (!positive.length) {
+      return Object.assign({}, base, {
+        ok: false,
+        reason: "no_positive_recovery",
+        message: "No available tweak improves predicted recall. The bottleneck may need more study time than current constraints allow; try adding free windows or raising the daily cap.",
+        attempts: publicAttempts,
+        before: beforeMetrics
+      });
+    }
+
+    const best = positive[0];
+    const afterMetrics = best.afterMetrics;
+    return Object.assign({}, base, {
+      ok: true,
+      reason: "recovery_found",
+      message: best.description + ".",
+      recoveredWorkspace: best.workspace,
+      changes: [best.description],
+      attempts: publicAttempts,
+      before: beforeMetrics,
+      after: afterMetrics,
+      deltas: {
+        examRecallPercent: round(afterMetrics.examRecallPercent - beforeMetrics.examRecallPercent, 1),
+        worstTopicRecallPercent: round(afterMetrics.worstTopicRecallPercent - beforeMetrics.worstTopicRecallPercent, 1),
+        bottleneckCourseRecallPercent: beforeMetrics.bottleneckCourseRecallPercent != null && afterMetrics.bottleneckCourseRecallPercent != null
+          ? round(afterMetrics.bottleneckCourseRecallPercent - beforeMetrics.bottleneckCourseRecallPercent, 1)
+          : null,
+        totalMinutes: afterMetrics.totalMinutes - beforeMetrics.totalMinutes,
+        totalBlocks: afterMetrics.totalBlocks - beforeMetrics.totalBlocks
+      }
+    });
+  }
+
+  // Markdown rows for the bottleneck diagnostic, appended to the study brief export.
+  function exportBottleneckMarkdown(analysis, recovery) {
+    const lines = [];
+    lines.push("");
+    lines.push("## Bottleneck advisor");
+    lines.push("");
+    if (!analysis || !analysis.hasBottleneck) {
+      lines.push((analysis && analysis.message) || "No significant bottleneck found.");
+      return lines.join("\n");
+    }
+    lines.push("| Finding | Detail |");
+    lines.push("| --- | --- |");
+    lines.push("| Bottleneck | " + markdownEscape(analysis.reason.replace(/_/g, " ")) + " |");
+    lines.push("| Severity | " + analysis.severity + " |");
+    lines.push("| Why it hurts | " + markdownEscape(analysis.detail) + " |");
+    if (recovery && recovery.ok && recovery.deltas) {
+      lines.push("| Recovery applied | " + markdownEscape(recovery.message) + " |");
+      lines.push("| Exam recall | " + recovery.before.examRecallPercent + "% -> " + recovery.after.examRecallPercent + "% (" + (recovery.deltas.examRecallPercent >= 0 ? "+" : "") + recovery.deltas.examRecallPercent + "%) |");
+      lines.push("| Weakest topic | " + recovery.before.worstTopicRecallPercent + "% -> " + recovery.after.worstTopicRecallPercent + "% (" + (recovery.deltas.worstTopicRecallPercent >= 0 ? "+" : "") + recovery.deltas.worstTopicRecallPercent + "%) |");
+      if (recovery.deltas.bottleneckCourseRecallPercent != null) {
+        lines.push("| Bottleneck course | " + recovery.before.bottleneckCourseRecallPercent + "% -> " + recovery.after.bottleneckCourseRecallPercent + "% (" + (recovery.deltas.bottleneckCourseRecallPercent >= 0 ? "+" : "") + recovery.deltas.bottleneckCourseRecallPercent + "%) |");
+      }
+    } else if (recovery && !recovery.ok) {
+      lines.push("| Recovery | " + markdownEscape(recovery.message) + " |");
+    }
+    return lines.join("\n");
+  }
+
   return {
     encodePodInvite,
     decodePodInvite,
@@ -4185,6 +4589,10 @@
     planShareFromHash,
     PLAN_SHARE_VERSION,
     MAX_PLAN_SHARE_LENGTH,
+    BOTTLENECK_TYPES,
+    analyzeBottleneck,
+    suggestRecovery,
+    exportBottleneckMarkdown,
     setBlockDone,
     finishedBlockConflicts,
     replanAfterMissedDay,
