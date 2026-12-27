@@ -12,7 +12,7 @@
 
   const VERSION = "1.0.0";
   const DAY_MINUTES = 1440;
-  const MAX_STABILITY_DAYS = 365;
+  const MAX_STABILITY_DAYS = 365; // Engine internal ceiling; workspace and calibration validation clamp stability to 0.05 to 120 days.
   const MIN_STABILITY_DAYS = 0.05;
   const STABILITY_GAIN_CAP = MAX_STABILITY_DAYS * 0.9;
   const EPSILON = 1e-9;

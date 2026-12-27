@@ -12,6 +12,10 @@ ExamBridge is an original, offline-first finals-week planner built for Cosmo Hac
 
 The project has zero runtime dependencies, zero development dependencies, and no network-required assets. It is designed to keep working when campus Wi-Fi does not.
 
+## Latest in v17
+
+Five releases since v12, each shipped with regression tests and a service-worker cache bump. v13 added the What-If Exam Shock stress simulator and zero-backend share links. v14 added the Bottleneck Advisor with one-click recovery proof. v15 added the Daily Check-In missed-day simulator and cognitive load heatmap. v16 added the Mastery Quick-Check and Forgetting-Curve Recalibrator with the Calibration Strip. v17 fixed a Calibration Strip right-edge label clipping bug. Current suite: 144 tests, 3679 assertions, all passing.
+
 ## Why ExamBridge stands out
 
 - Provably optimal on small instances. For workspaces with at most four topics and six candidate slots the optimizer exhaustively enumerates every assignment, and the test suite checks it against an independent brute-force oracle. On those instances the plan is the verified best, not a heuristic guess.
