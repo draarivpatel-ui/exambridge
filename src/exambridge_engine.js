@@ -3881,11 +3881,310 @@
     return { status: "valid", stored, workspace: validation.workspace, preserveStorage: false, warning: "" };
   }
 
+  // What-If Exam Shock simulator (v13). Each shock is a pure, deterministic transform of a
+  // normalized workspace, and the simulator re-runs the real optimizer on the shocked copy so
+  // every before vs after delta comes from the same math the planner itself uses. A shock that
+  // cannot apply (no open day left, no exam that can move earlier, cap already at its floor,
+  // sleep already at its ceiling) reports ok: false with a reason instead of throwing, so the
+  // interface can explain it and the saved workspace is never put at risk.
+  const SHOCK_DEFS = Object.freeze([
+    { id: "sick_day", label: "Sick day (lose next open study day)" },
+    { id: "exam_earlier", label: "Exam moved 1 day earlier (hardest upcoming course)" },
+    { id: "cut_cap", label: "Cut daily study cap by 60 min" },
+    { id: "protect_sleep", label: "Protect 9h sleep (shift sleep start 1h earlier)" }
+  ]);
+
+  // Every transform ends here: mutate a deep copy, then re-validate. A transform that would
+  // produce an invalid workspace reports ok: false with the validation error instead of throwing.
+  // Like the student's own live plan, this validation is not strict about finished blocks: a
+  // block the student really finished must survive a what-if, exactly as it survives a later
+  // edit to sleep or free hours.
+  function finishShock(workspace, mutate) {
+    const next = JSON.parse(JSON.stringify(workspace));
+    mutate(next);
+    const validation = validateWorkspace(next);
+    if (!validation.valid) {
+      return { ok: false, error: validation.errors[0] || "this shock would make the workspace invalid" };
+    }
+    return { ok: true, workspace: validation.workspace };
+  }
+
+  function shockSickDay(workspace) {
+    const progress = workspace.progress || emptyProgress();
+    const skipped = new Set(progress.skippedDays);
+    const finishedDays = new Set(progress.completed.map(function dayOf(entry) { return entry.day; }));
+    const availability = availabilityByDay(workspace);
+    const blockMinutes = workspace.settings.blockMinutes;
+    let target = -1;
+    for (let day = progress.replanFromDay; day <= 21; day += 1) {
+      const entry = availability.get(day);
+      if (!entry || skipped.has(day) || finishedDays.has(day)) {
+        continue;
+      }
+      if (Math.min(workspace.settings.maxDailyStudyMinutes, entry.maxMinutes) < blockMinutes) {
+        continue;
+      }
+      target = day;
+      break;
+    }
+    if (target < 0) {
+      return { ok: false, error: "no open study day is left to lose" };
+    }
+    const result = finishShock(workspace, function skipDay(next) {
+      const nextProgress = next.progress || emptyProgress();
+      nextProgress.skippedDays.push(target);
+      nextProgress.skippedDays.sort(function byDay(a, b) { return a - b; });
+      next.progress = nextProgress;
+    });
+    if (result.ok) {
+      result.day = target;
+    }
+    return result;
+  }
+
+  function shockExamEarlier(workspace) {
+    const replanFromDay = workspace.progress ? workspace.progress.replanFromDay : 0;
+    const completed = workspace.progress ? workspace.progress.completed : [];
+    const candidates = workspace.courses.filter(function upcoming(course) {
+      // An exam on the first plan day or already in the past cannot move earlier, and a move
+      // that would strand a finished block after the exam is not a real option.
+      if (course.examDay <= Math.max(1, replanFromDay)) {
+        return false;
+      }
+      const movedExamTime = (course.examDay - 1) + course.examHour / 24;
+      return !completed.some(function endsAfterMovedExam(entry) {
+        return entry.courseId === course.id &&
+          (entry.day * DAY_MINUTES + entry.startMin + entry.minutes) / DAY_MINUTES > movedExamTime + EPSILON;
+      });
+    });
+    if (!candidates.length) {
+      return { ok: false, error: "no upcoming exam can move one day earlier" };
+    }
+    function meanDifficulty(course) {
+      const total = course.topics.reduce(function sumDifficulty(sum, topic) { return sum + topic.difficulty; }, 0);
+      return total / course.topics.length;
+    }
+    // Hardest upcoming course: highest mean topic difficulty, then the soonest exam, then id.
+    const hardest = candidates.slice().sort(function byHardship(a, b) {
+      return meanDifficulty(b) - meanDifficulty(a) || a.examDay - b.examDay || a.id.localeCompare(b.id);
+    })[0];
+    const result = finishShock(workspace, function moveExam(next) {
+      next.courses.forEach(function eachCourse(course) {
+        if (course.id === hardest.id) {
+          course.examDay -= 1;
+        }
+      });
+    });
+    if (result.ok) {
+      result.courseId = hardest.id;
+      result.courseName = hardest.name;
+    }
+    return result;
+  }
+
+  function shockCutCap(workspace) {
+    const current = workspace.settings.maxDailyStudyMinutes;
+    const reduced = Math.max(30, current - 60);
+    if (reduced >= current) {
+      return { ok: false, error: "the daily study cap is already at its 30 minute floor" };
+    }
+    return finishShock(workspace, function cutCap(next) {
+      next.settings.maxDailyStudyMinutes = reduced;
+    });
+  }
+
+  function shockProtectSleep(workspace) {
+    const current = workspace.settings.sleepGuardHours;
+    const protectedHours = Math.min(10, current + 1);
+    if (protectedHours <= current) {
+      return { ok: false, error: "the sleep guard is already at its 10 hour ceiling" };
+    }
+    return finishShock(workspace, function protectSleep(next) {
+      next.settings.sleepGuardHours = protectedHours;
+    });
+  }
+
+  const SHOCK_TRANSFORMS = {
+    sick_day: shockSickDay,
+    exam_earlier: shockExamEarlier,
+    cut_cap: shockCutCap,
+    protect_sleep: shockProtectSleep
+  };
+
+  // Applies each requested shock in order, keeping the shocks that apply and reporting the ones
+  // that do not. The returned workspace is always a valid normalized workspace.
+  function applyShocks(inputWorkspace, shockIds) {
+    let workspace = normalizeWorkspace(inputWorkspace);
+    const ids = Array.isArray(shockIds) ? shockIds : [];
+    const applied = [];
+    ids.forEach(function eachShock(id) {
+      const transform = SHOCK_TRANSFORMS[id];
+      if (!transform) {
+        applied.push({ id: String(id), ok: false, error: "unknown shock" });
+        return;
+      }
+      const result = transform(workspace);
+      if (!result.ok) {
+        applied.push({ id, ok: false, error: result.error });
+        return;
+      }
+      workspace = result.workspace;
+      const entry = { id, ok: true };
+      if (result.day != null) {
+        entry.day = result.day;
+      }
+      if (result.courseId != null) {
+        entry.courseId = result.courseId;
+        entry.courseName = result.courseName;
+      }
+      applied.push(entry);
+    });
+    return { workspace, applied };
+  }
+
+  function shockPlanSummary(scheduleResult) {
+    const belowTarget = scheduleResult.courseOutcomes.filter(function below(course) {
+      return course.recall < course.targetRecall - EPSILON;
+    }).map(function nameOf(course) { return course.name; });
+    return {
+      worstTopicRecallPercent: round(scheduleResult.metrics.worstTopicRecallPercent, 1),
+      examRecallPercent: round(scheduleResult.metrics.examRecallPercent, 1),
+      totalMinutes: scheduleResult.metrics.totalMinutes,
+      totalBlocks: scheduleResult.metrics.totalBlocks,
+      coursesBelowTarget: belowTarget
+    };
+  }
+
+  // Runs the real deterministic optimizer on the current workspace and on the shocked copy, so
+  // every delta is exact optimizer output rather than an estimate. Recall percentages carry one
+  // decimal, the same precision the metric cards show.
+  function simulateShock(inputWorkspace, shockIds, strategy) {
+    const workspace = normalizeWorkspace(inputWorkspace);
+    const chosenStrategy = strategy || "spaced_optimal";
+    if (!["spaced_optimal", "cram_last_minute", "equal_time"].includes(chosenStrategy)) {
+      throw new RangeError("strategy must be spaced_optimal, cram_last_minute, or equal_time");
+    }
+    const before = scheduleWorkspace(workspace, chosenStrategy);
+    const shocked = applyShocks(workspace, shockIds);
+    const after = scheduleWorkspace(shocked.workspace, chosenStrategy);
+    const beforeSummary = shockPlanSummary(before);
+    const afterSummary = shockPlanSummary(after);
+    const newlyBelow = afterSummary.coursesBelowTarget.filter(function isNew(name) {
+      return !beforeSummary.coursesBelowTarget.includes(name);
+    });
+    return {
+      strategy: chosenStrategy,
+      applied: shocked.applied,
+      workspace: shocked.workspace,
+      before: beforeSummary,
+      after: afterSummary,
+      deltas: {
+        worstTopicRecallPercent: round(afterSummary.worstTopicRecallPercent - beforeSummary.worstTopicRecallPercent, 1),
+        examRecallPercent: round(afterSummary.examRecallPercent - beforeSummary.examRecallPercent, 1),
+        totalMinutes: afterSummary.totalMinutes - beforeSummary.totalMinutes,
+        totalBlocks: afterSummary.totalBlocks - beforeSummary.totalBlocks,
+        newlyBelowTarget: newlyBelow
+      }
+    };
+  }
+
+  // Zero-backend shareable plan links (v13). The whole validated workspace travels inside the
+  // URL fragment as base64url JSON through the same hand-written UTF-8 and base64url codec the
+  // pod invites use, so a study pod can share an exact plan with nothing uploaded anywhere.
+  const PLAN_SHARE_VERSION = 1;
+  const MAX_PLAN_SHARE_LENGTH = 16000;
+
+  function encodePlanShare(inputWorkspace) {
+    const workspace = normalizeWorkspace(inputWorkspace);
+    const token = base64UrlEncodeBytes(utf8Encode(JSON.stringify({ v: PLAN_SHARE_VERSION, w: workspace })));
+    if (token.length > MAX_PLAN_SHARE_LENGTH) {
+      throw new RangeError("this workspace is too large to fit in one share link");
+    }
+    return token;
+  }
+
+  function planShareHash(inputWorkspace) {
+    return "#plan=" + encodePlanShare(inputWorkspace);
+  }
+
+  function rejectPlanShare(errors) {
+    return { valid: false, errors: errors.slice().sort(), workspace: null };
+  }
+
+  // Strict decoding: length cap, canonical base64url, strict UTF-8, JSON, a hostile-key scan, a
+  // known version, and finally the strict workspace importer (finished blocks must fit the
+  // schedule). Anything malformed comes back as sorted errors, never a throw.
+  function decodePlanShare(token) {
+    if (typeof token !== "string" || token.length === 0) {
+      return rejectPlanShare(["share link is empty"]);
+    }
+    if (token.length > MAX_PLAN_SHARE_LENGTH) {
+      return rejectPlanShare(["share link is too long"]);
+    }
+    const bytes = base64UrlDecodeBytes(token);
+    if (!bytes) {
+      return rejectPlanShare(["share link is not valid base64url text"]);
+    }
+    const text = utf8Decode(bytes);
+    if (text == null) {
+      return rejectPlanShare(["share link is not valid UTF-8 text"]);
+    }
+    let payload;
+    try {
+      payload = JSON.parse(text);
+    } catch (error) {
+      return rejectPlanShare(["share link does not hold valid JSON"]);
+    }
+    const errors = [];
+    scanHostileKeys(payload, "share", errors);
+    if (errors.length) {
+      return rejectPlanShare(errors);
+    }
+    if (!isPlainObject(payload)) {
+      return rejectPlanShare(["share link must hold an object"]);
+    }
+    Object.keys(payload).forEach(function checkKey(key) {
+      if (key !== "v" && key !== "w") {
+        errors.push("share." + key + " is not a known share field");
+      }
+    });
+    if (payload.v !== PLAN_SHARE_VERSION) {
+      errors.push("share.v must be " + PLAN_SHARE_VERSION);
+    }
+    if (errors.length) {
+      return rejectPlanShare(errors);
+    }
+    const imported = validateWorkspace(payload.w, { strictProgress: true });
+    if (!imported.valid) {
+      return rejectPlanShare(imported.errors.map(function prefix(error) { return "share " + error; }));
+    }
+    return { valid: true, errors: [], workspace: imported.workspace };
+  }
+
+  // Reads a location hash such as "#plan=..." and returns null when it is not a plan share link.
+  function planShareFromHash(hash) {
+    const text = String(hash == null ? "" : hash);
+    const match = /^#?plan=(.*)$/.exec(text);
+    if (!match) {
+      return null;
+    }
+    return decodePlanShare(match[1]);
+  }
+
   return {
     encodePodInvite,
     decodePodInvite,
     podInviteHash,
     podInviteFromHash,
+    SHOCK_DEFS,
+    applyShocks,
+    simulateShock,
+    encodePlanShare,
+    decodePlanShare,
+    planShareHash,
+    planShareFromHash,
+    PLAN_SHARE_VERSION,
+    MAX_PLAN_SHARE_LENGTH,
     setBlockDone,
     finishedBlockConflicts,
     replanAfterMissedDay,

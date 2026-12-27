@@ -95,7 +95,17 @@
     inviteBanner: document.getElementById("pod-invite-banner"),
     copyInviteButton: document.getElementById("copy-invite-button"),
     inviteLinkOutput: document.getElementById("invite-link-output"),
-    inviteStatus: document.getElementById("invite-status")
+    inviteStatus: document.getElementById("invite-status"),
+    planShareBanner: document.getElementById("plan-share-banner"),
+    shockToggles: document.getElementById("shock-toggles"),
+    shockToggleButtons: Array.from(document.querySelectorAll(".shock-toggle")),
+    shockDeltas: document.getElementById("shock-deltas"),
+    applyShockButton: document.getElementById("apply-shock-button"),
+    clearShockButton: document.getElementById("clear-shock-button"),
+    shockStatus: document.getElementById("shock-status"),
+    copyShareLinkButton: document.getElementById("copy-share-link-button"),
+    shareLinkOutput: document.getElementById("share-link-output"),
+    shareStatus: document.getElementById("share-status")
   };
 
   const state = {
@@ -137,6 +147,12 @@
   let progressNote = "";
   // A decoded #pod= invite waiting for the student to join or dismiss it.
   let pendingInvite = null;
+  // Active what-if shock ids and the latest preview. Toggling shocks never touches the
+  // workspace or the autosave; only Apply shock to workspace commits the shocked copy.
+  let shockSelection = [];
+  let shockPreview = null;
+  // A decoded #plan= share link waiting for the student to load or dismiss it.
+  let pendingPlanShare = null;
 
   function escapeHtml(value) {
     return String(value == null ? "" : value)
@@ -406,6 +422,7 @@
       elements.curveLegend.innerHTML = "";
       elements.podMatchList.innerHTML = "";
       persistState();
+      refreshShockPreview();
       return;
     }
     state.workspace = validation.workspace;
@@ -437,6 +454,7 @@
       renderPodEditor();
     }
     persistState();
+    refreshShockPreview();
   }
 
   function renderValidation(errors) {
@@ -1972,7 +1990,7 @@
     }
   }
 
-  function clearInviteHash() {
+  function clearLocationHash() {
     if (window.history && window.history.replaceState && window.location) {
       window.history.replaceState(null, "", window.location.pathname + window.location.search);
     }
@@ -2024,7 +2042,7 @@
       // decodePodInvite already returns a fresh, validated copy owned by this join.
       state.workspace.pod = pendingInvite.pod;
       pendingInvite = null;
-      clearInviteHash();
+      clearLocationHash();
       renderInviteBanner();
       markUserEdit();
       renderPodEditor();
@@ -2033,8 +2051,244 @@
       return;
     }
     pendingInvite = null;
-    clearInviteHash();
+    clearLocationHash();
     renderInviteBanner();
+  }
+
+  function shockLabel(id) {
+    const def = engine.SHOCK_DEFS.find(function match(item) { return item.id === id; });
+    return def ? def.label : String(id);
+  }
+
+  function selectedShockIds() {
+    return engine.SHOCK_DEFS.map(function pick(def) { return def.id; }).filter(function active(id) {
+      return shockSelection.includes(id);
+    });
+  }
+
+  function signedPercent(value) {
+    const rounded = Math.round(value * 10) / 10;
+    return (rounded > 0 ? "+" : "") + rounded.toFixed(1) + "%";
+  }
+
+  function signedMinutes(value) {
+    if (value === 0) {
+      return "no change";
+    }
+    return (value > 0 ? "+" : "") + value + " min";
+  }
+
+  function shockDeltaRowHtml(label, beforeText, afterText, changeText) {
+    return "<div class='shock-delta-row'><span class='shock-delta-label'>" + escapeHtml(label) + "</span>" +
+      "<span class='shock-delta-values'><span>" + escapeHtml(beforeText) + "</span>" +
+      "<span class='shock-delta-arrow' aria-hidden='true'>\u2192</span>" +
+      "<span class='visually-hidden'>to</span>" +
+      "<span>" + escapeHtml(afterText) + "</span></span>" +
+      "<span class='shock-delta-change'>" + escapeHtml(changeText) + "</span></div>";
+  }
+
+  function renderShockPanel() {
+    elements.shockToggleButtons.forEach(function eachButton(button) {
+      const active = shockSelection.includes(button.dataset.shock);
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+    const hasSelection = shockSelection.length > 0;
+    elements.applyShockButton.disabled = !hasSelection || !shockPreview;
+    elements.clearShockButton.disabled = !hasSelection;
+    if (!hasSelection) {
+      elements.shockDeltas.innerHTML = "<p class='shock-empty'>Toggle a shock to see the exact before vs after impact on your plan. Nothing changes until you apply it.</p>";
+      return;
+    }
+    if (draftInvalid || !lastValidWorkspace) {
+      elements.shockDeltas.innerHTML = "<p class='shock-empty'>Fix the highlighted entries to run the stress test.</p>";
+      return;
+    }
+    if (!shockPreview) {
+      elements.shockDeltas.innerHTML = "<p class='shock-empty'>Building the shocked plan...</p>";
+      return;
+    }
+    const beforeBelow = shockPreview.before.coursesBelowTarget;
+    const afterBelow = shockPreview.after.coursesBelowTarget;
+    const rows = [
+      shockDeltaRowHtml("Weakest topic", percent(shockPreview.before.worstTopicRecallPercent), percent(shockPreview.after.worstTopicRecallPercent), signedPercent(shockPreview.deltas.worstTopicRecallPercent)),
+      shockDeltaRowHtml("Exam-day recall", percent(shockPreview.before.examRecallPercent), percent(shockPreview.after.examRecallPercent), signedPercent(shockPreview.deltas.examRecallPercent)),
+      shockDeltaRowHtml("Study time", shockPreview.before.totalMinutes + " min", shockPreview.after.totalMinutes + " min", signedMinutes(shockPreview.deltas.totalMinutes)),
+      shockDeltaRowHtml("Courses below target",
+        beforeBelow.length ? beforeBelow.join(", ") : "none",
+        afterBelow.length ? afterBelow.join(", ") : "none",
+        shockPreview.deltas.newlyBelowTarget.length ? "New: " + shockPreview.deltas.newlyBelowTarget.join(", ") : "No new courses")
+    ];
+    const notes = shockPreview.applied.filter(function notOk(entry) { return !entry.ok; }).map(function noteHtml(entry) {
+      return "<li>" + escapeHtml(shockLabel(entry.id) + ": " + (entry.error || "not applicable")) + "</li>";
+    });
+    elements.shockDeltas.innerHTML = rows.join("") + (notes.length ? "<ul class='shock-notes'>" + notes.join("") + "</ul>" : "");
+  }
+
+  // Re-runs the real optimizer on the shocked copy. Called on toggle, on every recompute, and
+  // on strategy changes so the deltas always describe the plan the student is looking at.
+  // The simulation runs on state.workspace, which every valid recompute replaces with the
+  // engine-normalized workspace, never on an app-side clone.
+  function refreshShockPreview() {
+    shockSelection = selectedShockIds();
+    if (!shockSelection.length || draftInvalid || !lastValidWorkspace) {
+      shockPreview = null;
+      renderShockPanel();
+      return;
+    }
+    try {
+      shockPreview = engine.simulateShock(state.workspace, shockSelection, state.strategy);
+      elements.shockStatus.textContent = "";
+    } catch (error) {
+      shockPreview = null;
+      elements.shockStatus.textContent = "The stress test could not run: " + error.message;
+    }
+    renderShockPanel();
+  }
+
+  function handleShockToggle(event) {
+    const button = event.target.closest("button[data-shock]");
+    if (!button) {
+      return;
+    }
+    const id = button.dataset.shock;
+    if (!engine.SHOCK_DEFS.some(function match(def) { return def.id === id; })) {
+      return;
+    }
+    if (shockSelection.includes(id)) {
+      shockSelection = shockSelection.filter(function keep(item) { return item !== id; });
+    } else {
+      shockSelection = shockSelection.concat([id]);
+    }
+    refreshShockPreview();
+  }
+
+  function applyShockToWorkspace() {
+    if (!shockPreview || !shockSelection.length) {
+      return;
+    }
+    state.workspace = shockPreview.workspace;
+    shockSelection = [];
+    shockPreview = null;
+    markUserEdit();
+    renderCourseEditor();
+    renderPodEditor();
+    recompute(false);
+    elements.shockStatus.textContent = "Shock applied to your workspace. Your plan now reflects the stress test.";
+  }
+
+  function clearShockTest() {
+    shockSelection = [];
+    shockPreview = null;
+    renderShockPanel();
+    elements.shockStatus.textContent = "Stress test cleared. Your workspace was never changed.";
+  }
+
+  function copyShareLink() {
+    const validation = engine.validateWorkspace(state.workspace);
+    if (!validation.valid || podDraftErrorList().length) {
+      elements.shareStatus.textContent = "Fix the highlighted entries before sharing the plan.";
+      return;
+    }
+    // The strict importer rejects finished blocks that no longer fit the schedule, so warn
+    // before a link is copied that a classmate's browser would refuse to open.
+    const importable = engine.validateWorkspace(validation.workspace, { strictProgress: true });
+    if (!importable.valid) {
+      elements.shareStatus.textContent = "This plan has finished blocks that no longer fit the schedule, so a share link would be rejected on load. Re-plan or clear progress first.";
+      return;
+    }
+    let link;
+    try {
+      link = inviteBaseUrl() + engine.planShareHash(validation.workspace);
+    } catch (error) {
+      elements.shareStatus.textContent = error.message;
+      return;
+    }
+    const protocol = window.location && window.location.protocol ? window.location.protocol : "";
+    const hostname = window.location && window.location.hostname ? window.location.hostname : "";
+    const fromFile = protocol === "file:";
+    const localOnly = fromFile || hostname === "localhost" || hostname.endsWith(".localhost") || /^127\./.test(hostname) || hostname === "0.0.0.0" || hostname === "[::1]";
+    // A file path link would show the computer's folder names, so it is copied but not displayed.
+    elements.shareLinkOutput.hidden = fromFile;
+    elements.shareLinkOutput.value = link;
+    function copiedMessage() {
+      elements.shareStatus.textContent = localOnly ?
+        "Link copied, but ExamBridge is open from this computer, so the link only opens here. Share it from the hosted copy so your pod can open it." :
+        "Share link copied. It holds your whole workspace inside the link itself; nothing is uploaded.";
+    }
+    function selectForManualCopy() {
+      elements.shareLinkOutput.hidden = false;
+      elements.shareLinkOutput.focus();
+      elements.shareLinkOutput.select();
+      elements.shareStatus.textContent = localOnly ?
+        "Copy the selected link. ExamBridge is open from this computer, so it only opens here; share it from the hosted copy." :
+        "Copy the selected link and send it to your study pod.";
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(link).then(copiedMessage, selectForManualCopy);
+    } else {
+      selectForManualCopy();
+    }
+  }
+
+  // Shows a load banner for a #plan= link. Nothing changes until the student presses Load plan,
+  // so a link can never overwrite a saved plan on its own, and a malformed link only ever
+  // produces an accessible notice.
+  function renderPlanShareBanner() {
+    const banner = elements.planShareBanner;
+    if (!pendingPlanShare) {
+      banner.hidden = true;
+      banner.innerHTML = "";
+      return;
+    }
+    banner.hidden = false;
+    if (!pendingPlanShare.valid) {
+      banner.className = "invite-banner invite-error";
+      banner.innerHTML = "<strong>This shared plan link could not be opened.</strong> " + escapeHtml(pendingPlanShare.errors[0] || "It is not a valid plan link.") +
+        " Your saved plan is untouched. <button type='button' class='small-button' data-plan-action='dismiss'>Dismiss</button>";
+      return;
+    }
+    banner.className = "invite-banner";
+    const workspace = pendingPlanShare.workspace;
+    const courseNames = workspace.courses.map(function pickName(course) { return course.name; });
+    banner.innerHTML = "<strong>Shared plan link: " + escapeHtml(workspace.meta.name || "Finals week") + ".</strong> " +
+      escapeHtml(courseNames.length + (courseNames.length === 1 ? " course" : " courses") + " (" + courseNames.join(", ") + "), start " + workspace.meta.startDate + ". ") +
+      "Loading replaces your current workspace only when you press Load plan; your autosave is untouched until then. " +
+      "<span class='action-row compact-actions'><button type='button' class='small-button primary-button' data-plan-action='load'>Load plan</button>" +
+      "<button type='button' class='small-button' data-plan-action='dismiss'>Dismiss</button></span>";
+  }
+
+  function readPlanShareFromLocation() {
+    const hash = window.location && typeof window.location.hash === "string" ? window.location.hash : "";
+    const share = engine.planShareFromHash(hash);
+    if (share) {
+      pendingPlanShare = share;
+      renderPlanShareBanner();
+    }
+  }
+
+  function handlePlanShareClick(event) {
+    const button = event.target.closest("button[data-plan-action]");
+    if (!button || !pendingPlanShare) {
+      return;
+    }
+    if (button.dataset.planAction === "load" && pendingPlanShare.valid) {
+      // decodePlanShare already returned a fresh, strictly validated copy owned by this load.
+      state.workspace = pendingPlanShare.workspace;
+      state.presetId = typeof state.workspace.meta.presetId === "string" && presets.factories[state.workspace.meta.presetId] ? state.workspace.meta.presetId : state.presetId;
+      pendingPlanShare = null;
+      clearLocationHash();
+      renderPlanShareBanner();
+      markUserEdit();
+      renderCourseEditor();
+      renderPodEditor();
+      recompute(false);
+      elements.shareStatus.textContent = "Loaded the shared plan into your workspace.";
+      return;
+    }
+    pendingPlanShare = null;
+    clearLocationHash();
+    renderPlanShareBanner();
   }
 
   function downloadText(filename, text, type) {
@@ -2091,9 +2345,15 @@
       }).join("; ");
       return "<tr><td>" + escapeHtml(dayLabel(day)) + "</td><td>Day " + day + "</td><td>" + plan + "</td></tr>";
     }).join("");
-    const podPrint = podResult && podResult.matches.length ? "<h2>Peer teaching</h2><p>" + podResult.matches.map(function matchText(match) {
-      return escapeHtml(dayNames[match.day] + " " + match.start + " " + match.teacherName + " teaches " + match.learnerName + " " + match.topic);
-    }).join("; ") + "</p>" : "";
+    const podPrint = podResult && podResult.matches.length ? "<h2>Study-pod pairing sheet</h2>" +
+      "<table><thead><tr><th>Day</th><th>Time</th><th>Teacher</th><th>Learner</th><th>Topic</th></tr></thead><tbody>" +
+      podResult.matches.map(function matchRow(match) {
+        return "<tr><td>" + escapeHtml(dayNames[match.day]) + "</td><td>" + escapeHtml(match.start + "-" + match.end) + "</td><td>" + escapeHtml(match.teacherName) + "</td><td>" + escapeHtml(match.learnerName) + "</td><td>" + escapeHtml(match.topic) + "</td></tr>";
+      }).join("") + "</tbody></table>" +
+      "<h2>Pod teaching load</h2><table><thead><tr><th>Student</th><th>Teaching</th><th>Learning</th></tr></thead><tbody>" +
+      podResult.teachingLoads.map(function loadRow(load) {
+        return "<tr><td>" + escapeHtml(load.name) + "</td><td>" + load.teachingMinutes + " min</td><td>" + load.learningMinutes + " min</td></tr>";
+      }).join("") + "</tbody></table>" : "";
     elements.printBrief.innerHTML = "<h1>ExamBridge Study Brief</h1>" +
       "<div><strong>" + escapeHtml(state.workspace.meta.name || "Finals week") + "</strong> | " + escapeHtml(strategyName(state.strategy)) + " | Start " + escapeHtml(state.workspace.meta.startDate) + "</div>" +
       "<div class='print-metrics'>" + metrics.map(function metricHtml(item) {
@@ -2141,6 +2401,7 @@
         drawPodMap();
         renderDayInspector();
         renderPrintBrief();
+        refreshShockPreview();
         persistState();
       });
     });
@@ -2310,6 +2571,12 @@
     elements.copyInviteButton.addEventListener("click", copyInviteLink);
     elements.inviteBanner.addEventListener("click", handleInviteClick);
     window.addEventListener("hashchange", readInviteFromLocation);
+    elements.shockToggles.addEventListener("click", handleShockToggle);
+    elements.applyShockButton.addEventListener("click", applyShockToWorkspace);
+    elements.clearShockButton.addEventListener("click", clearShockTest);
+    elements.copyShareLinkButton.addEventListener("click", copyShareLink);
+    elements.planShareBanner.addEventListener("click", handlePlanShareClick);
+    window.addEventListener("hashchange", readPlanShareFromLocation);
     elements.timelineCanvas.addEventListener("keydown", function onTimelineKey(event) {
       if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
         return;
@@ -2571,6 +2838,7 @@
   renderPodEditor();
   recompute(false);
   readInviteFromLocation();
+  readPlanShareFromLocation();
 
   if ("serviceWorker" in navigator && window.location.protocol !== "file:") {
     window.addEventListener("load", function registerServiceWorker() {

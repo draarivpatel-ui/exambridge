@@ -48,6 +48,7 @@
 
   <main id="main-content">
     <div id="pod-invite-banner" class="invite-banner" role="status" hidden></div>
+    <div id="plan-share-banner" class="invite-banner" role="status" hidden></div>
     <section class="hero-strip paper-card" aria-labelledby="hero-title">
       <h2 id="hero-title" class="hero-value" aria-live="polite">Building your plan.</h2>
     </section>
@@ -120,6 +121,25 @@
       </article>
     </section>
 
+    <section class="paper-card shock-panel" aria-labelledby="shock-title">
+      <div class="section-heading-row">
+        <h2 id="shock-title">What-If Exam Shock</h2>
+        <span class="canvas-hint">Preview only until you apply</span>
+      </div>
+      <div id="shock-toggles" class="shock-toggle-row" role="group" aria-label="Finals week stress tests">
+        <button type="button" class="shock-toggle" data-shock="sick_day" aria-pressed="false" aria-label="Sick day: lose the next open study day">Sick day</button>
+        <button type="button" class="shock-toggle" data-shock="exam_earlier" aria-pressed="false" aria-label="Exam moved 1 day earlier for the hardest upcoming course">Exam 1 day earlier</button>
+        <button type="button" class="shock-toggle" data-shock="cut_cap" aria-pressed="false" aria-label="Cut the daily study cap by 60 minutes">Cut cap 60 min</button>
+        <button type="button" class="shock-toggle" data-shock="protect_sleep" aria-pressed="false" aria-label="Protect 9 hours of sleep by shifting sleep start 1 hour earlier">Protect 9h sleep</button>
+      </div>
+      <div id="shock-deltas" class="shock-deltas" aria-live="polite"><p class="shock-empty">Toggle a shock to see the exact before vs after impact on your plan. Nothing changes until you apply it.</p></div>
+      <div class="action-row compact-actions">
+        <button type="button" class="primary-button" id="apply-shock-button" disabled>Apply shock to workspace</button>
+        <button type="button" id="clear-shock-button" disabled>Clear stress test</button>
+      </div>
+      <p id="shock-status" class="copy-status" role="status"></p>
+    </section>
+
     <div id="storage-warning" class="storage-warning" role="status" hidden></div>
     <div id="validation-panel" class="validation-panel" hidden></div>
 
@@ -184,11 +204,14 @@
             <button type="button" id="download-csv-button">CSV schedule</button>
             <button type="button" id="download-markdown-button">Markdown brief</button>
             <button type="button" id="copy-markdown-button">Copy brief</button>
+            <button type="button" id="copy-share-link-button">Copy share link</button>
             <button type="button" id="print-button">Print brief</button>
             <button type="button" id="export-json-button">Export JSON</button>
             <button type="button" class="danger-button" id="reset-button">Reset planner</button>
           </div>
           <p id="copy-status" class="copy-status" role="status"></p>
+          <input type="text" id="share-link-output" class="invite-link-output" readonly hidden aria-label="Shareable plan link">
+          <p id="share-status" class="copy-status" role="status"></p>
           <textarea id="markdown-copy-output" class="markdown-copy-output" readonly hidden aria-label="Markdown study brief for manual copy"></textarea>
         </section>
       </div>

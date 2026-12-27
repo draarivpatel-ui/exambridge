@@ -15,7 +15,7 @@ The project has zero runtime dependencies, zero development dependencies, and no
 ## Why ExamBridge stands out
 
 - Provably optimal on small instances. For workspaces with at most four topics and six candidate slots the optimizer exhaustively enumerates every assignment, and the test suite checks it against an independent brute-force oracle. On those instances the plan is the verified best, not a heuristic guess.
-- A heavy proof burden with zero dependencies. 69 tests and 1647 assertions run on the built-in Node test runner with zero runtime and zero development dependencies. Every export is verified byte by byte: RFC 4180 CSV with formula-injection neutralization, RFC 5545 calendar with byte-aware folding and DST-safe UTC, and escaping-safe Markdown.
+- A heavy proof burden with zero dependencies. 79 tests and 1798 assertions run on the built-in Node test runner with zero runtime and zero development dependencies. Every export is verified byte by byte: RFC 4180 CSV with formula-injection neutralization, RFC 5545 calendar with byte-aware folding and DST-safe UTC, and escaping-safe Markdown.
 - Spaced beats cram on every realistic scenario. Across all six curated presets the spaced plan lifts weakest-topic recall past both an equal split of the same slots and a last-minute cram baseline, with the cram gap ranging from 2.1 to 5.9 points (see the preset table below).
 - Offline first by construction. No network-required assets, no remote fonts or scripts, a stale-while-revalidate service worker, and local-only autosave.
 
@@ -36,13 +36,21 @@ npm run check
 npm test
 ```
 
-The check script verifies JavaScript syntax, the empty dependency objects, offline asset paths, PNG signatures, absence of external scheme strings in runtime code (documentation files may reference project URLs), and absence of UTF-8 en or em dash bytes. The test suite uses the built-in Node test runner: 69 tests and 1647 assertions, all passing, and it prints its exact assertion count.
+The check script verifies JavaScript syntax, the empty dependency objects, offline asset paths, PNG signatures, absence of external scheme strings in runtime code (documentation files may reference project URLs), and absence of UTF-8 en or em dash bytes. The test suite uses the built-in Node test runner: 79 tests and 1798 assertions, all passing, and it prints its exact assertion count.
 
 Useful regeneration command:
 
 ```sh
 npm run icons
 ```
+
+## What changed in v13
+
+- Added the What-If Exam Shock stress simulator. Four realistic finals-week shocks (sick day, exam moved 1 day earlier for the hardest upcoming course, daily cap cut by 60 minutes, 9h sleep protected by shifting sleep start 1 hour earlier) can be toggled in any combination. Each toggle re-runs the real deterministic optimizer on a shocked copy of the workspace and shows exact before vs after deltas for weakest-topic recall, exam-day recall, total study minutes, and courses below target recall, all at the same one-decimal precision as the metric cards. Toggling never touches the saved workspace; only the explicit Apply shock to workspace button commits the shocked copy, and Clear stress test resets the panel. Shocks that cannot apply (no open day left, no exam that can move earlier, cap already at its 30 minute floor, sleep already at its 10 hour ceiling, finished blocks stranded after a moved exam) report a clear not-applicable reason instead of failing.
+- Added zero-backend shareable plan links. Copy share link serializes the whole validated workspace into a `#plan=...` URL hash using the same hand-written strict UTF-8 and base64url codec as the study-pod invites, with a 16000 character size cap and a clear status message. On boot a `#plan=...` hash is parsed through the strict workspace importer: a valid link shows a non-destructive banner that only loads the plan when the student presses Load plan, and a malformed or oversized link shows an accessible error notice while the autosave stays untouched. Nothing is ever uploaded.
+- The print brief now produces a clean one-page finals card with a study-pod pairing sheet (day, time, teacher, learner, topic) and a pod teaching load table, plus ink-friendly print rules that strip background fills and shadows and pin text to a dark ink color on a white page.
+- Added ten regression tests (79 total, 1798 assertions) covering all four shock transforms and their exact optimizer deltas, zero-availability and floor/ceiling shock safety, `#plan=` encode/decode round-trips including UTF-8 names and every curated preset, malformed/oversized/hostile hash rejection, the strict importer rejecting finished blocks that no longer fit the schedule, shock toggle preview isolation from the autosave, non-destructive `#plan=` boot behavior, share-link copy round-trip, the print pairing sheet, and the narrow-viewport and print CSS rules.
+- Service worker cache bumped to `exambridge-cache-v13`.
 
 ## What changed in v12
 
@@ -137,7 +145,7 @@ ExamBridge includes:
 - RFC 5545 calendar export in floating local or UTC-marked forms with byte-aware line folding, content-hashed event UIDs, four-digit years, no iTIP `METHOD`, and exam-start marker events when a plan has no study blocks
 - a printable Markdown study brief that escapes table pipes, markup, and link brackets
 - a compact print stylesheet for a one-page paper brief
-- a web app manifest, service worker cache, and locally generated PNG icons; the service worker serves runtime assets stale-while-revalidate from `exambridge-cache-v12` (a cached copy answers at once while the network refreshes it in the background, so updates never freeze behind a cache-first entry) and only retires its own older `exambridge-cache-` caches
+- a web app manifest, service worker cache, and locally generated PNG icons; the service worker serves runtime assets stale-while-revalidate from `exambridge-cache-v13` (a cached copy answers at once while the network refreshes it in the background, so updates never freeze behind a cache-first entry) and only retires its own older `exambridge-cache-` caches
 - local autosave that only ever stores a workspace that passed validation, so an invalid draft never replaces the last good plan
 - a hand-written fixed-Huffman DEFLATE and CRC32 PNG encoder in the icon generator; no image library is used
 

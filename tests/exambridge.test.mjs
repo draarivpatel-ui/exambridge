@@ -916,7 +916,7 @@ test("Sol review: full-width CSV formula prefixes and Markdown brackets are neut
 test("Sol review: service worker only deletes its own older caches", async function () {
   const swCode = readFileSync(path.join(projectRoot, "sw.js"), "utf8");
   const currentName = /CACHE_PREFIX\s*=\s*"([^"]+)"/.exec(swCode)[1] + /CACHE_NAME\s*=\s*CACHE_PREFIX\s*\+\s*"([^"]+)"/.exec(swCode)[1];
-  equal(currentName, "exambridge-cache-v12", "core asset changes ship in a bumped service-worker cache");
+  equal(currentName, "exambridge-cache-v13", "core asset changes ship in a bumped service-worker cache");
   const listeners = {};
   const deleted = [];
   const fakeCaches = {
@@ -2533,6 +2533,344 @@ test("v12 regression: a zero-availability workspace says no study time instead o
   const comparison = engine.compareStrategies(engine.normalizeWorkspace(zero));
   equal(comparison.spaced.blocks.length, 0, "the engine still schedules zero blocks");
   equal(comparison.spaced.metrics.totalMinutes, 0, "the engine still reports zero total minutes");
+});
+
+test("v13: all four what-if shocks transform the workspace and report exact optimizer deltas", function () {
+  const base = engine.normalizeWorkspace(smallWorkspace());
+  const beforeDirect = engine.scheduleWorkspace(base, "spaced_optimal");
+
+  // Sick day: day 0 is the next open study day and becomes a skipped day.
+  const sick = engine.applyShocks(base, ["sick_day"]);
+  ok(sick.applied[0].ok, "the sick-day shock applies when an open study day exists");
+  equal(sick.applied[0].day, 0, "the sick-day shock picks the next open study day");
+  deepEqual(sick.workspace.progress.skippedDays, [0], "the sick-day shock skips exactly that day");
+  ok(engine.validateWorkspace(sick.workspace).valid, "the sick-day workspace still validates");
+  const afterSick = engine.scheduleWorkspace(sick.workspace, "spaced_optimal");
+  ok(afterSick.metrics.totalMinutes <= beforeDirect.metrics.totalMinutes, "losing a study day never adds study minutes");
+
+  // Exam earlier: Course Two (mean difficulty 7) is harder than Course One (6) and moves from day 3 to day 2.
+  const earlier = engine.applyShocks(base, ["exam_earlier"]);
+  ok(earlier.applied[0].ok, "the exam-earlier shock applies when an upcoming exam can move");
+  equal(earlier.applied[0].courseId, "c2", "the hardest upcoming course is picked");
+  equal(earlier.workspace.courses.find(function pick(course) { return course.id === "c2"; }).examDay, 2, "its exam moves one day earlier");
+  equal(earlier.workspace.courses.find(function pick(course) { return course.id === "c1"; }).examDay, 2, "the other course keeps its exam day");
+
+  // Cut cap: 90 drops by 60 to the 30 minute floor.
+  const cut = engine.applyShocks(base, ["cut_cap"]);
+  ok(cut.applied[0].ok, "the cut-cap shock applies above the floor");
+  equal(cut.workspace.settings.maxDailyStudyMinutes, 30, "the cap drops by 60 to the 30 minute floor");
+
+  // Protect sleep: 6.5 h becomes 7.5 h and the sleep cutoff moves one hour earlier.
+  const sleep = engine.applyShocks(base, ["protect_sleep"]);
+  ok(sleep.applied[0].ok, "the protect-sleep shock applies below the ceiling");
+  equal(sleep.workspace.settings.sleepGuardHours, 7.5, "the sleep guard rises by one hour");
+  equal(engine.sleepCutoffHour(sleep.workspace.settings), engine.sleepCutoffHour(base.settings) - 1, "sleep start shifts one hour earlier");
+
+  // simulateShock deltas equal direct optimizer output exactly, at one-decimal parity.
+  const sim = engine.simulateShock(base, ["sick_day"], "spaced_optimal");
+  equal(sim.before.totalMinutes, beforeDirect.metrics.totalMinutes, "the before minutes are the real optimizer output");
+  equal(sim.after.totalMinutes, afterSick.metrics.totalMinutes, "the after minutes are the real optimizer output on the shocked copy");
+  equal(sim.deltas.totalMinutes, afterSick.metrics.totalMinutes - beforeDirect.metrics.totalMinutes, "the minute delta is exact");
+  equal(sim.before.worstTopicRecallPercent, engine.round(beforeDirect.metrics.worstTopicRecallPercent, 1), "the before weakest-topic recall carries one decimal");
+  equal(sim.after.worstTopicRecallPercent, engine.round(afterSick.metrics.worstTopicRecallPercent, 1), "the after weakest-topic recall carries one decimal");
+  equal(sim.deltas.worstTopicRecallPercent, engine.round(sim.after.worstTopicRecallPercent - sim.before.worstTopicRecallPercent, 1), "the weakest-topic delta is exact at one-decimal parity");
+  equal(sim.deltas.examRecallPercent, engine.round(sim.after.examRecallPercent - sim.before.examRecallPercent, 1), "the exam-recall delta is exact at one-decimal parity");
+  sim.deltas.newlyBelowTarget.forEach(function checkNew(name) {
+    ok(sim.after.coursesBelowTarget.includes(name), "a newly below-target course is listed in the after summary");
+    ok(!sim.before.coursesBelowTarget.includes(name), "a newly below-target course was not below target before");
+  });
+
+  // All four shocks combine into one valid workspace whose schedule is exact.
+  const allIds = ["sick_day", "exam_earlier", "cut_cap", "protect_sleep"];
+  const combined = engine.applyShocks(base, allIds);
+  ok(combined.applied.every(function okAll(entry) { return entry.ok; }), "all four shocks apply together");
+  ok(engine.validateWorkspace(combined.workspace).valid, "the combined shocked workspace validates");
+  const combinedSim = engine.simulateShock(base, allIds, "spaced_optimal");
+  equal(combinedSim.after.totalMinutes, engine.scheduleWorkspace(combined.workspace, "spaced_optimal").metrics.totalMinutes, "the combined shock schedule is exact optimizer output");
+  equal(combinedSim.applied.length, 4, "the simulator reports every requested shock");
+});
+
+test("v13: shocks stay safe on zero-availability, floor, ceiling, and blocked workspaces", function () {
+  // Zero availability: no open day to lose and a day-1 exam that cannot move earlier.
+  const zero = singleTopicWorkspace({ availability: [{ day: 0, maxMinutes: 0, windows: [] }] });
+  const sim = engine.simulateShock(zero, ["sick_day", "exam_earlier", "cut_cap", "protect_sleep"], "spaced_optimal");
+  const sickEntry = sim.applied.find(function pick(entry) { return entry.id === "sick_day"; });
+  equal(sickEntry.ok, false, "the sick-day shock reports not applicable when no open day exists");
+  ok(/no open study day/.test(sickEntry.error), "the sick-day error explains why");
+  const earlierEntry = sim.applied.find(function pick(entry) { return entry.id === "exam_earlier"; });
+  equal(earlierEntry.ok, false, "a day-1 exam cannot move one day earlier");
+  equal(sim.after.totalMinutes, 0, "the shocked plan still has zero study minutes");
+  equal(sim.deltas.totalMinutes, 0, "the minute delta stays zero instead of crashing");
+
+  // Cap floor and sleep ceiling report not applicable instead of throwing.
+  const floorWorkspace = engine.normalizeWorkspace(singleTopicWorkspace({ settings: { maxDailyStudyMinutes: 30 } }));
+  const floorCut = engine.applyShocks(floorWorkspace, ["cut_cap"]);
+  equal(floorCut.applied[0].ok, false, "the cut-cap shock reports not applicable at the 30 minute floor");
+  ok(/floor/.test(floorCut.applied[0].error), "the floor error explains why");
+  const ceilingWorkspace = engine.normalizeWorkspace(singleTopicWorkspace({ settings: { sleepGuardHours: 10 } }));
+  const ceilingSleep = engine.applyShocks(ceilingWorkspace, ["protect_sleep"]);
+  equal(ceilingSleep.applied[0].ok, false, "the protect-sleep shock reports not applicable at the 10 hour ceiling");
+
+  // A finished block after the moved exam time blocks the exam-earlier shock for that course.
+  const blocked = clone(smallWorkspace());
+  blocked.progress = {
+    completed: [
+      { day: 1, startMin: 540, minutes: 45, courseId: "c1", topicId: "t1" },
+      { day: 2, startMin: 540, minutes: 45, courseId: "c2", topicId: "t3" }
+    ],
+    replanFromDay: 0,
+    skippedDays: []
+  };
+  const blockedWorkspace = engine.normalizeWorkspace(blocked);
+  const blockedEarlier = engine.applyShocks(blockedWorkspace, ["exam_earlier"]);
+  equal(blockedEarlier.applied[0].ok, false, "finished blocks after the moved exam make the shock not applicable");
+  ok(/no upcoming exam/.test(blockedEarlier.applied[0].error), "the blocked error explains why");
+
+  // An unknown shock id is reported, never thrown.
+  const unknown = engine.applyShocks(smallWorkspace(), []);
+  equal(unknown.applied.length, 0, "an empty shock list applies nothing");
+  const badId = engine.applyShocks(smallWorkspace(), ["not_a_shock"]);
+  equal(badId.applied[0].ok, false, "an unknown shock id reports not applicable");
+  ok(engine.validateWorkspace(badId.workspace).valid, "the workspace is untouched by an unknown shock");
+});
+
+test("v13: #plan= share links round-trip the exact workspace through strict validation", function () {
+  const workspace = engine.normalizeWorkspace(smallWorkspace());
+  const hash = engine.planShareHash(workspace);
+  ok(hash.indexOf("#plan=") === 0, "the share hash uses the #plan= prefix");
+  const decoded = engine.planShareFromHash(hash);
+  ok(decoded.valid, "the share link decodes as valid: " + decoded.errors.join("; "));
+  deepEqual(decoded.workspace, workspace, "the decoded workspace equals the original exactly");
+  equal(engine.encodePlanShare(workspace), engine.encodePlanShare(clone(workspace)), "encoding is deterministic");
+  equal(engine.planShareFromHash("#pod=abc"), null, "a pod invite hash is not a plan share");
+  equal(engine.planShareFromHash(""), null, "an empty hash is not a plan share");
+  equal(engine.planShareFromHash("#other=1"), null, "an unrelated hash is not a plan share");
+  equal(engine.planShareFromHash(null), null, "a missing hash is not a plan share");
+
+  // UTF-8 names survive the hand-written codec byte for byte.
+  const utf = clone(smallWorkspace());
+  utf.courses[0].name = "Café Müller";
+  utf.meta.name = "Finals week \u{1F4DA}";
+  const utfDecoded = engine.planShareFromHash(engine.planShareHash(engine.normalizeWorkspace(utf)));
+  ok(utfDecoded.valid, "the UTF-8 share link decodes: " + utfDecoded.errors.join("; "));
+  equal(utfDecoded.workspace.courses[0].name, "Café Müller", "UTF-8 course names round-trip exactly");
+  equal(utfDecoded.workspace.meta.name, "Finals week \u{1F4DA}", "UTF-8 meta names round-trip exactly");
+
+  // Every curated preset fits inside one share link and round-trips.
+  presets.listPresets().forEach(function checkPreset(preset) {
+    const presetWorkspace = engine.normalizeWorkspace(presets.getPreset(preset.id));
+    const token = engine.encodePlanShare(presetWorkspace);
+    ok(token.length <= engine.MAX_PLAN_SHARE_LENGTH, preset.id + " fits inside the share-link size cap");
+    const roundTrip = engine.decodePlanShare(token);
+    ok(roundTrip.valid, preset.id + " decodes: " + roundTrip.errors.join("; "));
+    deepEqual(roundTrip.workspace, presetWorkspace, preset.id + " round-trips exactly");
+  });
+});
+
+test("v13: malformed and oversized #plan= hashes are rejected with clear errors", function () {
+  ok(!engine.decodePlanShare("").valid, "an empty token is rejected");
+  const notBase64 = engine.decodePlanShare("!!!not-base64!!!");
+  ok(!notBase64.valid, "non-base64url text is rejected");
+  ok(notBase64.errors.some(function match(error) { return /base64url/.test(error); }), "the base64url error is clear");
+
+  // Valid base64url carrying invalid UTF-8.
+  const badUtf8 = engine.decodePlanShare(engine._internals.base64UrlEncodeBytes([0xFF, 0xFE, 0xFD]));
+  ok(!badUtf8.valid && badUtf8.errors.some(function match(error) { return /UTF-8/.test(error); }), "invalid UTF-8 is rejected");
+
+  // Valid base64url carrying non-JSON text.
+  const notJson = engine.decodePlanShare(engine._internals.base64UrlEncodeBytes(engine._internals.utf8Encode("not json {")));
+  ok(!notJson.valid && notJson.errors.some(function match(error) { return /JSON/.test(error); }), "non-JSON payloads are rejected");
+
+  // Hostile keys inside an otherwise valid envelope.
+  const hostilePayload = JSON.parse("{\"v\":1,\"w\":{\"__proto__\":{\"polluted\":true}}}");
+  const hostile = engine.decodePlanShare(engine._internals.base64UrlEncodeBytes(engine._internals.utf8Encode(JSON.stringify(hostilePayload))));
+  ok(!hostile.valid, "hostile keys are rejected");
+  ok(hostile.errors.some(function match(error) { return /hostile key/.test(error); }), "the hostile-key error is clear");
+
+  // Wrong version and unknown fields.
+  const wrongVersion = engine.decodePlanShare(engine._internals.base64UrlEncodeBytes(engine._internals.utf8Encode(JSON.stringify({ v: 99, w: {} }))));
+  ok(!wrongVersion.valid && wrongVersion.errors.some(function match(error) { return /share\.v/.test(error); }), "an unknown version is rejected");
+  const extraField = engine.decodePlanShare(engine._internals.base64UrlEncodeBytes(engine._internals.utf8Encode(JSON.stringify({ v: 1, w: engine.normalizeWorkspace(smallWorkspace()), x: 1 }))));
+  ok(!extraField.valid && extraField.errors.some(function match(error) { return /not a known share field/.test(error); }), "unknown fields are rejected");
+
+  // A valid envelope holding an invalid workspace.
+  const badWorkspace = engine.decodePlanShare(engine._internals.base64UrlEncodeBytes(engine._internals.utf8Encode(JSON.stringify({ v: 1, w: { courses: [] } }))));
+  ok(!badWorkspace.valid, "an invalid workspace inside a valid envelope is rejected");
+  ok(badWorkspace.errors.length > 0, "the workspace errors are reported");
+
+  // The strict importer: a finished block that passes basic validation but sits outside the
+  // day's free time must fail the share decode while the live workspace still accepts it.
+  const strictWorkspace = clone(smallWorkspace());
+  strictWorkspace.progress = {
+    completed: [{ day: 0, startMin: 600, minutes: 45, courseId: "c1", topicId: "t1" }],
+    replanFromDay: 0,
+    skippedDays: []
+  };
+  ok(engine.validateWorkspace(strictWorkspace).valid, "the live workspace accepts the finished block");
+  const strictResult = engine.decodePlanShare(engine._internals.base64UrlEncodeBytes(engine._internals.utf8Encode(JSON.stringify({ v: 1, w: strictWorkspace }))));
+  ok(!strictResult.valid, "the strict importer rejects a finished block outside the day's free time");
+
+  // Oversized tokens are rejected before decoding, and oversized workspaces cannot be encoded.
+  const oversized = engine.decodePlanShare("A".repeat(engine.MAX_PLAN_SHARE_LENGTH + 1));
+  ok(!oversized.valid && oversized.errors.some(function match(error) { return /too long/.test(error); }), "oversized tokens are rejected with a clear error");
+  const huge = { meta: { name: "Huge workspace", startDate: "2026-01-05" }, settings: {}, courses: [], availability: [{ day: 0, maxMinutes: 240, windows: [{ start: 8, end: 20 }] }], blocked: [], pod: { students: [] } };
+  for (let courseIndex = 0; courseIndex < 12; courseIndex += 1) {
+    const topics = [];
+    for (let topicIndex = 0; topicIndex < 12; topicIndex += 1) {
+      topics.push({
+        id: "topic_" + courseIndex + "_" + topicIndex + "_abcdefghijklmnopqrstuvwxyz",
+        name: "Topic number " + courseIndex + " " + topicIndex + " with a reasonably long descriptive name",
+        difficulty: 5,
+        stability: 2,
+        weight: 1,
+        lastReviewDay: 0
+      });
+    }
+    huge.courses.push({
+      id: "course_" + courseIndex + "_abcdefghijklmnopqrstuvwxyz",
+      name: "Course number " + courseIndex + " with a long descriptive name",
+      examDay: (courseIndex % 21) + 1,
+      examHour: 9,
+      weight: 1,
+      targetRecall: 0.8,
+      topics
+    });
+  }
+  throwsCounted(function encodeHuge() { engine.encodePlanShare(huge); }, /too large/, "an oversized workspace cannot be encoded into a share link");
+});
+
+test("v13 app: what-if shock toggles preview exact deltas without touching the saved workspace", function () {
+  const app = bootApp(null);
+  const minutesBefore = app.element("metric-minutes").textContent;
+  const writesBefore = app.writes.length;
+  app.click("shock-toggles", { shock: "cut_cap" });
+  const deltas = app.element("shock-deltas").innerHTML;
+  ok(deltas.includes("Weakest topic"), "the delta panel names the weakest-topic row");
+  ok(deltas.includes("Exam-day recall"), "the delta panel names the exam-recall row");
+  ok(deltas.includes("Study time"), "the delta panel names the study-time row");
+  ok(deltas.includes("Courses below target"), "the delta panel names the below-target row");
+  const presetWorkspace = engine.normalizeWorkspace(presets.getPreset("study_pod_four"));
+  const expected = engine.simulateShock(presetWorkspace, ["cut_cap"], "spaced_optimal");
+  ok(deltas.includes(expected.before.totalMinutes + " min"), "the before minutes match the engine exactly");
+  ok(deltas.includes(expected.after.totalMinutes + " min"), "the after minutes match the engine exactly");
+  equal(app.element("metric-minutes").textContent, minutesBefore, "toggling a shock never changes the live plan metrics");
+  equal(app.writes.length, writesBefore, "toggling a shock never writes to localStorage");
+  equal(app.element("apply-shock-button").disabled, false, "apply unlocks once a shock is toggled");
+  equal(app.element("clear-shock-button").disabled, false, "clear unlocks once a shock is toggled");
+
+  // Toggling the same shock again deselects it and resets the panel.
+  app.click("shock-toggles", { shock: "cut_cap" });
+  ok(app.element("shock-deltas").innerHTML.includes("Toggle a shock"), "deselecting the last shock resets the delta panel");
+  equal(app.element("apply-shock-button").disabled, true, "apply locks again when nothing is selected");
+
+  // Applying commits the shocked workspace and only then writes the autosave.
+  app.click("shock-toggles", { shock: "cut_cap" });
+  app.click("apply-shock-button");
+  const saved = JSON.parse(app.saved());
+  equal(saved.workspace.settings.maxDailyStudyMinutes, 240, "applying the shock writes the shocked cap into the workspace");
+  equal(app.element("apply-shock-button").disabled, true, "apply locks again after applying");
+  ok(app.element("shock-deltas").innerHTML.includes("Toggle a shock"), "the delta panel resets after applying");
+  ok(app.element("shock-status").textContent.includes("applied"), "the status line confirms the apply");
+
+  // Clear resets the panel and explains that the workspace was never changed.
+  app.click("shock-toggles", { shock: "sick_day" });
+  app.click("shock-toggles", { shock: "protect_sleep" });
+  app.click("clear-shock-button");
+  ok(app.element("shock-deltas").innerHTML.includes("Toggle a shock"), "clear resets the delta panel");
+  equal(app.element("apply-shock-button").disabled, true, "apply locks after clearing");
+  ok(app.element("shock-status").textContent.includes("never changed"), "clear explains the workspace was untouched");
+});
+
+test("v13 app: a #plan= link boots to a non-destructive notice and loads only on request", function () {
+  const shared = engine.normalizeWorkspace(smallWorkspace());
+  const hash = engine.planShareHash(shared);
+  const app = bootApp(null, { location: { hash, href: "file:///exambridge/index.html" + hash } });
+  const banner = app.element("plan-share-banner");
+  equal(banner.hidden, false, "a valid #plan= hash shows the share banner at boot");
+  ok(banner.innerHTML.includes("Load plan"), "the banner offers an explicit load action");
+  ok(banner.innerHTML.includes("autosave is untouched"), "the banner explains the autosave is safe");
+  const savedBefore = JSON.parse(app.saved());
+  ok(savedBefore.workspace.meta.name !== shared.meta.name, "the shared plan never overwrites the autosave silently");
+  app.click("plan-share-banner", { planAction: "load" });
+  const savedAfter = JSON.parse(app.saved());
+  equal(savedAfter.workspace.meta.name, shared.meta.name, "pressing Load plan replaces the workspace with the shared one");
+  deepEqual(savedAfter.workspace.courses.map(function pick(course) { return course.id; }), shared.courses.map(function pick(course) { return course.id; }), "the loaded courses match the shared plan");
+  equal(app.element("plan-share-banner").hidden, true, "the banner closes after loading");
+  ok(app.element("share-status").textContent.includes("Loaded the shared plan"), "the status line confirms the load");
+});
+
+test("v13 app: a malformed #plan= hash shows an accessible notice and never writes", function () {
+  const app = bootApp(null, { location: { hash: "#plan=!!!garbage!!", href: "file:///exambridge/index.html#plan=!!!garbage!!" } });
+  const banner = app.element("plan-share-banner");
+  equal(banner.hidden, false, "a malformed hash still shows the banner");
+  ok(banner.innerHTML.includes("could not be opened"), "the banner explains the link could not be opened");
+  ok(banner.innerHTML.includes("untouched"), "the banner reassures that the saved plan is safe");
+  const writesAfterBoot = app.writes.length;
+  app.click("plan-share-banner", { planAction: "dismiss" });
+  equal(app.writes.length, writesAfterBoot, "dismissing a malformed link never writes to localStorage");
+  equal(app.element("plan-share-banner").hidden, true, "dismiss closes the banner");
+  const saved = JSON.parse(app.saved());
+  ok(typeof saved.workspace.meta.name === "string" && saved.workspace.meta.name.length > 0, "the boot workspace is intact");
+});
+
+test("v13 app: the copy share link button builds a round-trippable #plan= URL", function () {
+  const app = bootApp(null);
+  app.click("copy-share-link-button");
+  const output = app.element("share-link-output");
+  equal(output.hidden, false, "the manual-copy fallback reveals the link field");
+  ok(output.value.includes("#plan="), "the share link carries the #plan= hash");
+  const hash = output.value.slice(output.value.indexOf("#"));
+  const decoded = engine.planShareFromHash(hash);
+  ok(decoded.valid, "the copied link decodes through the strict importer: " + decoded.errors.join("; "));
+  const saved = JSON.parse(app.saved());
+  deepEqual(decoded.workspace, engine.normalizeWorkspace(saved.workspace), "the link holds exactly the saved workspace");
+  ok(app.element("share-status").textContent.length > 0, "a status message confirms the copy");
+});
+
+test("v13 app: the print brief carries a study-pod pairing sheet and teaching load table", function () {
+  const app = bootApp(null);
+  const brief = app.element("print-brief").innerHTML;
+  ok(brief.includes("Study-pod pairing sheet"), "the print brief includes the pairing sheet heading");
+  ok(brief.includes("Pod teaching load"), "the print brief includes the teaching load heading");
+  ok(brief.includes("Teacher") && brief.includes("Learner"), "the pairing sheet names teachers and learners");
+});
+
+test("v13 regression: the shock panel and print styles keep narrow viewports and ink-friendly print", function () {
+  const css = readFileSync(path.join(projectRoot, "styles.css"), "utf8");
+  function ruleBody(pattern, label) {
+    const match = pattern.exec(css);
+    ok(Boolean(match), "styles.css keeps the " + label + " rule");
+    return match ? match[1].replace(/\/\*[\s\S]*?\*\//g, "") : "";
+  }
+  const toggleRow = ruleBody(/\.shock-toggle-row\s*\{([\s\S]*?)\}/, "shock toggle row");
+  ok(/flex-wrap:\s*wrap;/.test(toggleRow), "shock toggles wrap instead of overflowing on narrow screens");
+  const toggle = ruleBody(/\.shock-toggle\s*\{([\s\S]*?)\}/, "shock toggle");
+  ok(/min-width:\s*0;/.test(toggle), "shock toggles carry min-width: 0 so they shrink inside narrow tracks");
+  ok(/max-width:\s*100%;/.test(toggle), "shock toggles carry max-width: 100%");
+  const deltaRow = ruleBody(/\.shock-delta-row\s*\{([\s\S]*?)\}/, "shock delta row");
+  ok(/minmax\(0,/.test(deltaRow), "shock delta columns use minmax(0, ...) so tracks can shrink to zero");
+  const deltaChange = ruleBody(/\.shock-delta-change\s*\{([\s\S]*?)\}/, "shock delta change");
+  ok(/overflow-wrap:\s*anywhere;/.test(deltaChange), "long course names wrap inside the delta change cell");
+
+  // Narrow screens stack the delta rows into one column.
+  const tabletStart = css.indexOf("@media (max-width: 780px)");
+  ok(tabletStart >= 0, "the tablet breakpoint exists");
+  ok(/\.shock-delta-row\s*\{[\s\S]*?grid-template-columns:\s*minmax\(0,\s*1fr\);/.test(css.slice(tabletStart)), "narrow screens stack shock delta rows into one column");
+  ok(/button\s*\{[\s\S]*?min-height:\s*44px;/.test(css.slice(tabletStart)), "the 44px button touch-target rule still exists");
+
+  // Shock toggles are real buttons, so the 44px rule covers them.
+  const html = readFileSync(path.join(projectRoot, "index.html"), "utf8");
+  ok(/<button type="button" class="shock-toggle"/.test(html), "shock toggles are buttons covered by the 44px touch-target rule");
+
+  // Print stays ink-friendly: white page, no fills, dark text, interactive app hidden.
+  const printStart = css.indexOf("@media print");
+  ok(printStart >= 0, "the print media query exists");
+  const print = css.slice(printStart);
+  ok(/background:\s*#FFFFFF\s*!important/.test(print), "print forces a white page background");
+  ok(/background:\s*transparent\s*!important/.test(print), "print strips background fills so the finals card is ink-friendly");
+  ok(/box-shadow:\s*none\s*!important/.test(print), "print strips shadows");
+  ok(/display:\s*none\s*!important/.test(print), "print hides the interactive app");
+  ok(/color:\s*#1F2933\s*!important/.test(print), "print pins heading text to a dark ink color");
 });
 
 after(function printAssertionCount() {
