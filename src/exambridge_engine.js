@@ -4889,16 +4889,21 @@
   // live schedule result so the SVG never carries hardcoded numbers. For each day in the plan
   // horizon: scheduled minutes, per-course minute mix, sleep-guard headroom (minutes between the
   // latest block end and the sleep cutoff), peak fatigue flag when the day load exceeds the
-  // daily cap or the latest block ends at or past the sleep cutoff, and done/total block counts.
+  // EFFECTIVE daily cap (from dailyCapMinutes, including personal availability limits and
+  // pinned work) or the latest block ends at or past the sleep cutoff, and done/total block counts.
   function dailyLoadHeatmap(inputWorkspace, scheduleResult) {
     const workspace = normalizeWorkspace(inputWorkspace);
     const result = scheduleResult || scheduleWorkspace(workspace, "spaced_optimal");
     const horizon = maxExamDay(workspace);
     const cutoffMinutes = minutesFromHour(sleepCutoffHour(workspace.settings));
-    const capMinutes = workspace.settings.maxDailyStudyMinutes;
+    const globalCapMinutes = workspace.settings.maxDailyStudyMinutes;
     const progress = workspace.progress || { completed: [], replanFromDay: 0, skippedDays: [] };
     const days = [];
     for (let day = 0; day <= horizon; day += 1) {
+      // v21 P1-3: use the EFFECTIVE daily cap for this specific day, not the global setting.
+      // personal availability can lower a day's cap below the global maximum, and pinned
+      // work can raise it. The table must show the cap the schedule actually respects.
+      const capMinutes = dailyCapMinutes(workspace, day);
       const dayBlocks = result.blocks.filter(function onDay(block) { return block.day === day; });
       const activeBlocks = dayBlocks.filter(function notHistory(block) { return !block.history; });
       const totalMinutes = dayBlocks.reduce(function sumMinutes(sum, block) { return sum + block.minutes; }, 0);
@@ -4949,7 +4954,8 @@
     }, null);
     return {
       horizon,
-      capMinutes,
+      capMinutes: globalCapMinutes,
+      globalCapMinutes,
       sleepCutoffMin: cutoffMinutes,
       sleepGuardHours: workspace.settings.sleepGuardHours,
       days,
@@ -5057,11 +5063,13 @@
     government: Object.freeze({ constitution: "Constitutional principles", courts: "Landmark court cases" })
   });
 
-  // Returns true when the course still carries its expected display name and every tested
-  // topic still carries its expected display name for the built-in concept checks. A renamed
-  // course or a renamed tested topic breaks the match, and the session falls back to the
-  // self-rated quiz rather than asking off-syllabus questions.
-  function syllabusLabelsMatch(course) {
+  // Returns true when the course still carries its expected display name, every tested
+  // topic still carries its expected display name for the built-in concept checks, AND every
+  // topic ID referenced by those checks still exists in the course. A renamed course, a
+  // renamed tested topic, or a deleted/replaced tested topic breaks the match, and the
+  // session falls back to the self-rated quiz rather than asking off-syllabus questions
+  // or scoring against absent topic IDs.
+  function syllabusLabelsMatch(course, checks) {
     const expectedName = Object.hasOwn(CALIBRATION_COURSE_LABELS, course.id) ? CALIBRATION_COURSE_LABELS[course.id] : null;
     if (!expectedName) {
       return false;
@@ -5069,6 +5077,21 @@
     const normalize = function norm(text) { return String(text || "").trim().toLowerCase(); };
     if (normalize(course.name) !== normalize(expectedName)) {
       return false;
+    }
+    // v21 P1-1: every topic ID referenced by the built-in checks must still exist in the
+    // course. If a tested topic was deleted or its ID replaced, the questions no longer
+    // match the actual syllabus and we must fall back to the self-rated quiz.
+    if (checks) {
+      const courseTopicIds = new Set(course.topics.map(function topicId(topic) { return topic.id; }));
+      const allReferencedIdsPresent = checks.every(function referencedIdExists(check) {
+        if (!check.topicId) {
+          return true;
+        }
+        return courseTopicIds.has(check.topicId);
+      });
+      if (!allReferencedIdsPresent) {
+        return false;
+      }
     }
     const expectedTopics = Object.hasOwn(CALIBRATION_TOPIC_LABELS, course.id) ? CALIBRATION_TOPIC_LABELS[course.id] : null;
     if (!expectedTopics) {
@@ -5280,9 +5303,10 @@
     const workspace = normalizeWorkspace(inputWorkspace);
     return workspace.courses.map(function describeCourse(course) {
       const checks = builtinChecksFor(course.id);
-      // A renamed course or edited topic name breaks the syllabus match, so the built-in
-      // checks no longer apply and the course falls back to the self-rated quiz.
-      const syllabusIntact = checks ? syllabusLabelsMatch(course) : false;
+      // A renamed course, edited topic name, or deleted/replaced tested topic breaks the
+      // syllabus match, so the built-in checks no longer apply and the course falls back
+      // to the self-rated quiz.
+      const syllabusIntact = checks ? syllabusLabelsMatch(course, checks) : false;
       const effectiveChecks = syllabusIntact ? checks : null;
       return {
         courseId: course.id,
@@ -5313,15 +5337,18 @@
       throw new RangeError("unknown course id " + courseId);
     }
     const checks = builtinChecksFor(course.id);
-    // Syllabus binding: if the course or any tested topic was renamed, the built-in
-    // questions no longer match the actual syllabus. Fall back to the self-rated quiz.
-    const syllabusIntact = checks ? syllabusLabelsMatch(course) : false;
+    // Syllabus binding: if the course or any tested topic was renamed, deleted, or had its
+    // ID replaced, the built-in questions no longer match the actual syllabus. Fall back
+    // to the self-rated quiz.
+    const syllabusIntact = checks ? syllabusLabelsMatch(course, checks) : false;
     const effectiveChecks = syllabusIntact ? checks : null;
-    // For built-in checks, only topics with a linked question are tested. For custom exams
-    // (no built-in checks), the self-rated quiz score applies course-wide, so every topic
-    // counts as tested.
+    // For built-in checks, only topics with a linked question that still exists in the
+    // course are tested. For custom exams (no built-in checks), the self-rated quiz score
+    // applies course-wide, so every topic counts as tested.
     const testedTopicIds = effectiveChecks
-      ? Array.from(new Set(effectiveChecks.map(function linkTopic(check) { return check.topicId; }).filter(Boolean)))
+      ? Array.from(new Set(effectiveChecks.map(function linkTopic(check) { return check.topicId; }).filter(Boolean).filter(function existsInCourse(topicId) {
+          return course.topics.some(function hasTopic(topic) { return topic.id === topicId; });
+        })))
       : course.topics.map(function allTested(topic) { return topic.id; });
     return {
       courseId: course.id,
@@ -5641,7 +5668,8 @@
   // Runs the real deterministic optimizer on the current workspace and on the calibrated
   // copy, so every before/after delta is exact optimizer output. Returns the per-exam and
   // overall expected exam-day recall before and after, the exact study-hours reallocation
-  // per course (minutes freed from now-mastered topics and shifted into now-weak topics),
+  // per course and per tested topic (factual minute movements; the optimizer may shift time
+  // between topics for many reasons and a negative delta does not imply mastery),
   // and proof that the sleep-guard and zero-clash invariants still hold. The returned
   // calibratedWorkspace is what Apply Calibration commits; the caller snapshots the prior
   // workspace for bit-for-bit exact undo.

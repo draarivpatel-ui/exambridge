@@ -917,7 +917,7 @@ test("Sol review: full-width CSV formula prefixes and Markdown brackets are neut
 test("Sol review: service worker only deletes its own older caches", async function () {
   const swCode = readFileSync(path.join(projectRoot, "sw.js"), "utf8");
   const currentName = /CACHE_PREFIX\s*=\s*"([^"]+)"/.exec(swCode)[1] + /CACHE_NAME\s*=\s*CACHE_PREFIX\s*\+\s*"([^"]+)"/.exec(swCode)[1];
-  equal(currentName, "exambridge-cache-v20", "core asset changes ship in a bumped service-worker cache");
+  equal(currentName, "exambridge-cache-v21", "core asset changes ship in a bumped service-worker cache");
   const listeners = {};
   const deleted = [];
   const fakeCaches = {
@@ -3474,8 +3474,8 @@ test("v15 regression: the check-in and heatmap HTML elements exist and are wired
 
 test("v20 regression: the service worker cache is bumped to v20", function () {
   const sw = readFileSync(path.join(projectRoot, "sw.js"), "utf8");
-  ok(/CACHE_PREFIX \+ "v20"/.test(sw), "sw.js cache name is exambridge-cache-v20");
-  ok(!/"v19"/.test(sw), "sw.js no longer references v19");
+  ok(/CACHE_PREFIX \+ "v21"/.test(sw), "sw.js cache name is exambridge-cache-v21");
+  ok(!/"v20"/.test(sw), "sw.js no longer references v20");
 });
 
 test("v15 regression: the check-in and heatmap styles keep narrow viewports and touch targets", function () {
@@ -4596,9 +4596,13 @@ test("v19 P2-4: course id toString does not throw", function () {
 test("v19 P2-4: topic id with space updates its slider label", function () {
   // The app renders sliders with numeric indexes, so a topic id like "unit one" can
   // never break querySelector. This test verifies the engine side: per-topic confidence
-  // keyed by a spaced topic id round-trips correctly.
+  // keyed by a spaced topic id round-trips correctly. We rename an UNTESTED topic
+  // (calc_series) so the built-in checks still apply; renaming a tested topic would
+  // correctly trigger the v21 P1-1 self-rated fallback.
   const w = presets.getPreset("study_pod_four");
-  w.courses[0].topics[0].id = "unit one";
+  const calcCourse = w.courses.find(function findCalc(c) { return c.id === "calc"; });
+  const seriesTopic = calcCourse.topics.find(function findSeries(t) { return t.id === "calc_series"; });
+  seriesTopic.id = "unit one";
   const workspace = engine.normalizeWorkspace(w);
   const session = engine.buildCalibrationSession(workspace, w.courses[0].id);
   const spacedTopic = session.topics.find(function findSpaced(t) { return t.topicId === "unit one"; });
@@ -4917,6 +4921,223 @@ test("v20 Astra #2: all-wrong B/A/B answers never report freed minutes from mast
     ok(topic.deltaMinutes >= 0, topic.topicId + " gained or kept minutes (" + topic.deltaMinutes + "), never freed");
   });
   equal(result.reallocation.freedMinutes, 0, "zero minutes freed from mastered topics when all answers are wrong");
+});
+
+// === v21 Astra final re-audit P1 regression tests ===
+
+test("v21 P1-1: deleting a tested topic falls back to self-rated quiz", function () {
+  const workspace = presets.getPreset("study_pod_four");
+  const calc = workspace.courses.find(function findCalc(c) { return c.id === "calc"; });
+  // Remove calc_integrals and calc_limits, leaving only calc_series (untested by checks).
+  calc.topics = calc.topics.filter(function keepSeries(t) { return t.id === "calc_series"; });
+  const normalized = engine.normalizeWorkspace(workspace);
+  const session = engine.buildCalibrationSession(normalized, "calc");
+  equal(session.hasBuiltinChecks, false, "deleting tested topics triggers self-rated fallback");
+  equal(session.checks.length, 0, "no built-in checks are offered against absent topics");
+  deepEqual(session.testedTopicIds, ["calc_series"], "only the remaining topic counts as tested");
+  // The self-rated path must work end-to-end.
+  const scored = engine.scoreCalibration(normalized, "calc", {
+    selfQuizScore: 0.75,
+    topicConfidence: { calc_series: 0.5 }
+  });
+  equal(scored.verifiedSource, "self_rated_quiz", "scoring uses the self-rated source");
+  equal(scored.verifiedRecall, 0.75, "self-rated score is used as verified recall");
+});
+
+test("v21 P1-1: replacing a tested topic ID falls back to self-rated quiz", function () {
+  const workspace = presets.getPreset("study_pod_four");
+  const calc = workspace.courses.find(function findCalc(c) { return c.id === "calc"; });
+  // Replace calc_limits ID with new_limits.
+  calc.topics = calc.topics.map(function replaceId(t) {
+    return t.id === "calc_limits" ? Object.assign({}, t, { id: "new_limits" }) : t;
+  });
+  const normalized = engine.normalizeWorkspace(workspace);
+  const session = engine.buildCalibrationSession(normalized, "calc");
+  equal(session.hasBuiltinChecks, false, "replacing a tested topic ID triggers self-rated fallback");
+  equal(session.checks.length, 0, "no checks reference the absent original ID");
+  // listCalibrationCourses must also report the fallback.
+  const courses = engine.listCalibrationCourses(normalized);
+  const calcEntry = courses.find(function findCalcEntry(c) { return c.courseId === "calc"; });
+  equal(calcEntry.hasBuiltinChecks, false, "course listing also reports the fallback");
+});
+
+test("v21 P1-1: all 24 courses keep built-in checks when no tested topic is removed", function () {
+  const all = presets.listPresets();
+  const seen = new Set();
+  let checkedCount = 0;
+  all.forEach(function checkPreset(preset) {
+    const workspace = presets.getPreset(preset.id);
+    workspace.courses.forEach(function checkCourse(course) {
+      if (seen.has(course.id)) {
+        return;
+      }
+      seen.add(course.id);
+      const checks = engine.CALIBRATION_CHECKS[course.id];
+      if (!checks) {
+        return;
+      }
+      checkedCount += 1;
+      const normalized = engine.normalizeWorkspace(workspace);
+      const session = engine.buildCalibrationSession(normalized, course.id);
+      equal(session.hasBuiltinChecks, true, course.id + ": intact syllabus keeps built-in checks");
+      ok(session.checks.length > 0, course.id + ": has concept checks");
+      // Every tested topic ID must exist in the course.
+      session.testedTopicIds.forEach(function verifyTestedId(topicId) {
+        ok(course.topics.some(function hasTopic(t) { return t.id === topicId; }),
+          course.id + ": tested topic " + topicId + " exists in course");
+      });
+    });
+  });
+  equal(checkedCount, 24, "all 24 default courses have built-in checks");
+});
+
+test("v21 P1-2: app.js calibration reallocation text never infers mastery from minute deltas", function () {
+  const appSource = readFileSync(path.join(projectRoot, "src", "app.js"), "utf8");
+  // The old text "Freed X min from mastered topics, absorbed Y min into weak topics" must be gone.
+  ok(!appSource.includes("from mastered topics"), "app.js no longer says 'from mastered topics'");
+  ok(!appSource.includes("into weak topics"), "app.js no longer says 'into weak topics'");
+  // The new text must report tested topic time changes factually.
+  ok(appSource.includes("Tested topic time changes"), "app.js reports tested topic time changes factually");
+  // The rendering must use topic-level data, not just course-level nets.
+  ok(appSource.includes("realloc.topics"), "app.js uses topic-level reallocation data");
+});
+
+test("v21 P1-2: all 24 courses with all-wrong answers report accurate topic-level movements", function () {
+  const all = presets.listPresets();
+  const seen = new Set();
+  let courseCount = 0;
+  all.forEach(function checkPreset(preset) {
+    const workspace = presets.getPreset(preset.id);
+    workspace.courses.forEach(function checkCourse(course) {
+      if (seen.has(course.id)) {
+        return;
+      }
+      seen.add(course.id);
+      const checks = engine.CALIBRATION_CHECKS[course.id];
+      if (!checks) {
+        return;
+      }
+      courseCount += 1;
+      // All-wrong answers: pick the next option cyclically after each correct one.
+      const wrongAnswers = checks.map(function wrongAnswer(ch) {
+        return (ch.answerIndex + 1) % ch.options.length;
+      });
+      const topicConfidence = {};
+      course.topics.forEach(function setConfidence(t) { topicConfidence[t.id] = 0.5; });
+      const result = engine.simulateCalibration(workspace, course.id, {
+        conceptAnswers: wrongAnswers,
+        topicConfidence
+      }, "spaced_optimal");
+      equal(result.ok, true, course.id + ": all-wrong simulation succeeds");
+      // Every tested topic must have a reallocation entry with accurate before/after/delta.
+      const testedTopics = result.reallocation.topics.filter(function onlyTested(t) { return t.tested; });
+      ok(testedTopics.length > 0, course.id + ": has tested topic reallocation data");
+      testedTopics.forEach(function verifyTopic(topic) {
+        equal(topic.deltaMinutes, topic.afterMinutes - topic.beforeMinutes,
+          course.id + "/" + topic.topicId + ": delta equals after minus before");
+      });
+      // freedMinutes and absorbedMinutes must equal the manual sum over tested topics.
+      const manualFreed = testedTopics.reduce(function sum(s, t) { return s + Math.max(0, -t.deltaMinutes); }, 0);
+      const manualAbsorbed = testedTopics.reduce(function sum(s, t) { return s + Math.max(0, t.deltaMinutes); }, 0);
+      equal(result.reallocation.freedMinutes, manualFreed,
+        course.id + ": freedMinutes matches manual sum over tested topics");
+      equal(result.reallocation.absorbedMinutes, manualAbsorbed,
+        course.id + ": absorbedMinutes matches manual sum over tested topics");
+    });
+  });
+  equal(courseCount, 24, "audited all 24 default courses");
+});
+
+test("v21 P1-3: dailyLoadHeatmap shows the effective per-day cap, not the global cap", function () {
+  const workspace = presets.getPreset("study_pod_four");
+  // Set day 0 personal availability to 90 minutes (global cap is 300).
+  workspace.availability = workspace.availability.map(function limitDay0(entry) {
+    return entry.day === 0 ? Object.assign({}, entry, { maxMinutes: 90 }) : entry;
+  });
+  const normalized = engine.normalizeWorkspace(workspace);
+  const heatmap = engine.dailyLoadHeatmap(normalized);
+  // Top-level capMinutes remains the global setting for backward compatibility.
+  equal(heatmap.capMinutes, normalized.settings.maxDailyStudyMinutes, "top-level cap is the global setting");
+  equal(heatmap.globalCapMinutes, normalized.settings.maxDailyStudyMinutes, "globalCapMinutes is the global setting");
+  // Day 0 must show the effective cap of 90, not the global 300.
+  const day0 = heatmap.days.find(function findDay0(d) { return d.day === 0; });
+  ok(day0, "day 0 exists in the heatmap");
+  equal(day0.capMinutes, 90, "day 0 shows the effective cap of 90, not the global 300");
+  // overCap and loadRatio must use the effective cap.
+  equal(day0.overCap, day0.totalMinutes > 90, "day 0 overCap uses the effective cap");
+  if (day0.capMinutes > 0) {
+    almost(day0.loadRatio, day0.totalMinutes / 90, 0.0001, "day 0 loadRatio uses the effective cap");
+  }
+  // Every day's capMinutes must equal dailyCapMinutes for that day.
+  heatmap.days.forEach(function verifyDayCap(day) {
+    const expected = engine.dailyCapMinutes(normalized, day.day);
+    equal(day.capMinutes, expected, "day " + day.day + " capMinutes equals dailyCapMinutes");
+  });
+});
+
+test("v21 P1-3: dailyLoadHeatmap effective cap respects availability limits on every day", function () {
+  const workspace = presets.getPreset("study_pod_four");
+  // Set every day's availability to a different cap below the global maximum.
+  workspace.availability = workspace.availability.map(function limitEach(entry) {
+    return Object.assign({}, entry, { maxMinutes: 60 + entry.day * 10 });
+  });
+  const normalized = engine.normalizeWorkspace(workspace);
+  const heatmap = engine.dailyLoadHeatmap(normalized);
+  heatmap.days.forEach(function verifyEffectiveCap(day) {
+    const expected = Math.min(normalized.settings.maxDailyStudyMinutes, 60 + day.day * 10);
+    // dailyCapMinutes also considers pinned minutes, so the effective cap is at least the availability cap.
+    ok(day.capMinutes >= Math.min(expected, normalized.settings.maxDailyStudyMinutes) || day.capMinutes === 0,
+      "day " + day.day + " effective cap respects availability limit (got " + day.capMinutes + ")");
+    ok(day.capMinutes <= normalized.settings.maxDailyStudyMinutes,
+      "day " + day.day + " effective cap never exceeds the global maximum");
+  });
+});
+
+test("v21 P1-4: app.js invalidates shock preview synchronously on workspace edit", function () {
+  const appSource = readFileSync(path.join(projectRoot, "src", "app.js"), "utf8");
+  // scheduleRecompute must clear shockSelection and shockPreview synchronously.
+  const scheduleRecomputeMatch = /function scheduleRecompute\(\)[\s\S]*?\n  \}/.exec(appSource);
+  ok(scheduleRecomputeMatch, "scheduleRecompute function found");
+  const body = scheduleRecomputeMatch[0];
+  ok(body.includes("shockSelection = []"), "scheduleRecompute clears shockSelection synchronously");
+  ok(body.includes("shockPreview = null"), "scheduleRecompute clears shockPreview synchronously");
+  ok(body.includes("shockPreviewSnapshot"), "scheduleRecompute clears shockPreviewSnapshot synchronously");
+});
+
+test("v21 P1-4: app.js applyShockToWorkspace verifies live snapshot before committing", function () {
+  const appSource = readFileSync(path.join(projectRoot, "src", "app.js"), "utf8");
+  const applyMatch = /function applyShockToWorkspace\(\)[\s\S]*?\n  \}/.exec(appSource);
+  ok(applyMatch, "applyShockToWorkspace function found");
+  const body = applyMatch[0];
+  ok(body.includes("shockPreviewSnapshot"), "applyShockToWorkspace references the preview snapshot");
+  ok(body.includes("canonicalJSONStringify"), "applyShockToWorkspace computes a live snapshot");
+  ok(body.includes("workspaceJSON !== shockPreviewSnapshot.workspaceJSON") ||
+     body.includes("liveSnapshot.workspaceJSON !== shockPreviewSnapshot.workspaceJSON"),
+     "applyShockToWorkspace compares live vs preview snapshot");
+});
+
+test("v21 P1-4: app.js applyRecovery refuses to commit while a shock preview is active", function () {
+  const appSource = readFileSync(path.join(projectRoot, "src", "app.js"), "utf8");
+  const applyMatch = /function applyRecovery\(\)[\s\S]*?\n  \}/.exec(appSource);
+  ok(applyMatch, "applyRecovery function found");
+  const body = applyMatch[0];
+  ok(body.includes("shockPreview") && body.includes("shockSelection"),
+     "applyRecovery checks for active shock preview");
+  ok(body.includes("return"), "applyRecovery returns early when shock preview is active");
+  // renderAdvisorPanel must also disable the button.
+  const renderMatch = /function renderAdvisorPanel\(\)[\s\S]*?\n  \}/.exec(appSource);
+  ok(renderMatch, "renderAdvisorPanel function found");
+  ok(renderMatch[0].includes("shockScopeActive") || renderMatch[0].includes("shockPreview"),
+     "renderAdvisorPanel disables Apply Recovery during shock preview");
+});
+
+test("v21 P1-4: app.js refreshShockPreview captures input snapshot", function () {
+  const appSource = readFileSync(path.join(projectRoot, "src", "app.js"), "utf8");
+  const refreshMatch = /function refreshShockPreview\(\)[\s\S]*?\n  \}/.exec(appSource);
+  ok(refreshMatch, "refreshShockPreview function found");
+  const body = refreshMatch[0];
+  ok(body.includes("shockPreviewSnapshot"), "refreshShockPreview captures shockPreviewSnapshot");
+  ok(body.includes("canonicalJSONStringify"), "refreshShockPreview uses canonical JSON for the snapshot");
 });
 
 after(function printAssertionCount() {

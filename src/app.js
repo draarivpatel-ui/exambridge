@@ -175,6 +175,10 @@
   // workspace or the autosave; only Apply shock to workspace commits the shocked copy.
   let shockSelection = [];
   let shockPreview = null;
+  // v21 P1-4: canonical snapshot of the workspace and strategy the shock preview was
+  // computed against. Apply shock refuses to commit when the live inputs have changed
+  // since the preview was generated, so a stale preview can never overwrite a newer edit.
+  let shockPreviewSnapshot = { workspaceJSON: "", strategy: "" };
   // A decoded #plan= share link waiting for the student to load or dismiss it.
   let pendingPlanShare = null;
   // Bottleneck advisor (v14): the latest analysis and recovery preview for the active
@@ -379,11 +383,21 @@
 
   function scheduleRecompute() {
     markUserEdit();
-    // Invalidate BOTH the check-in and calibration previews synchronously on any input
-    // event, not after the debounce. A preview generated against the old workspace must
-    // never survive an edit, and a stale scored calibration must never be applicable.
+    // Invalidate ALL previews synchronously on any input event, not after the debounce.
+    // A preview generated against the old workspace must never survive an edit, and a
+    // stale scored calibration or shock preview must never be applicable.
     checkinPreview = null;
     checkinPreviewSnapshot = { workspaceJSON: "", day: -1, strategy: "" };
+    // v21 P1-4: a stale shock preview must never overwrite a newer cap or availability
+    // edit. Clear the selection and preview synchronously so the Apply button disables
+    // before the debounced recompute fires.
+    if (shockSelection.length || shockPreview) {
+      shockSelection = [];
+      shockPreview = null;
+      shockPreviewSnapshot = { workspaceJSON: "", strategy: "" };
+      renderShockPanel();
+      refreshAdvisor();
+    }
     if (calibrationPreview || calibrationSession) {
       calibrationSession = null;
       invalidateCalibrationDisplay("Workspace changed. Start the quick-check again to score a fresh calibration.");
@@ -2351,6 +2365,7 @@
     shockSelection = selectedShockIds();
     if (!shockSelection.length || draftInvalid || !lastValidWorkspace) {
       shockPreview = null;
+      shockPreviewSnapshot = { workspaceJSON: "", strategy: "" };
       renderShockPanel();
       // The advisor scope follows the shock preview: when the last shock is toggled off,
       // the advisor must refresh back to the live workspace instead of leaving stale
@@ -2360,9 +2375,16 @@
     }
     try {
       shockPreview = engine.simulateShock(state.workspace, shockSelection, state.strategy);
+      // v21 P1-4: capture the exact input snapshot so Apply shock can verify the live
+      // workspace has not changed since this preview was generated.
+      shockPreviewSnapshot = {
+        workspaceJSON: engine.canonicalJSONStringify(engine.normalizeWorkspace(state.workspace)),
+        strategy: state.strategy
+      };
       elements.shockStatus.textContent = "";
     } catch (error) {
       shockPreview = null;
+      shockPreviewSnapshot = { workspaceJSON: "", strategy: "" };
       elements.shockStatus.textContent = "The stress test could not run: " + error.message;
     }
     renderShockPanel();
@@ -2392,9 +2414,27 @@
     if (!shockPreview || !shockSelection.length) {
       return;
     }
+    // v21 P1-4: verify the live workspace and strategy still match what the preview was
+    // computed against. A stale preview must never overwrite a newer cap or availability
+    // edit. If anything changed, clear the preview and require a fresh one.
+    const liveSnapshot = {
+      workspaceJSON: engine.canonicalJSONStringify(engine.normalizeWorkspace(state.workspace)),
+      strategy: state.strategy
+    };
+    if (liveSnapshot.workspaceJSON !== shockPreviewSnapshot.workspaceJSON ||
+        liveSnapshot.strategy !== shockPreviewSnapshot.strategy) {
+      shockSelection = [];
+      shockPreview = null;
+      shockPreviewSnapshot = { workspaceJSON: "", strategy: "" };
+      renderShockPanel();
+      refreshAdvisor();
+      elements.shockStatus.textContent = "Your plan changed since this preview was generated. Toggle the stress test again to build a fresh preview.";
+      return;
+    }
     state.workspace = shockPreview.workspace;
     shockSelection = [];
     shockPreview = null;
+    shockPreviewSnapshot = { workspaceJSON: "", strategy: "" };
     markUserEdit();
     renderCourseEditor();
     renderPodEditor();
@@ -2405,6 +2445,7 @@
   function clearShockTest() {
     shockSelection = [];
     shockPreview = null;
+    shockPreviewSnapshot = { workspaceJSON: "", strategy: "" };
     renderShockPanel();
     refreshAdvisor();
     elements.shockStatus.textContent = "Stress test cleared. Your workspace was never changed.";
@@ -2491,7 +2532,11 @@
     }
     html += "</div>";
     elements.advisorDiagnostic.innerHTML = html;
-    elements.applyRecoveryButton.disabled = !(advisorRecovery && advisorRecovery.ok && advisorRecovery.recoveredWorkspace);
+    // v21 P1-4: disable Apply Recovery while a shock preview is active. The recovery was
+    // computed against the shocked workspace; committing it would silently apply both the
+    // recovery AND the unapproved shock. The student must apply or clear the shock first.
+    const shockScopeActive = Boolean(shockPreview && shockPreview.workspace && shockSelection.length);
+    elements.applyRecoveryButton.disabled = shockScopeActive || !(advisorRecovery && advisorRecovery.ok && advisorRecovery.recoveredWorkspace);
     elements.undoRecoveryButton.disabled = !preRecoveryWorkspace;
   }
 
@@ -2531,6 +2576,13 @@
   }
 
   function applyRecovery() {
+    // v21 P1-4: refuse to commit a recovery while a shock preview is active. The recovery
+    // was derived from the shocked workspace; applying it would silently commit the
+    // unapproved shock alongside the recovery. Clear or apply the shock first.
+    if (shockPreview && shockPreview.workspace && shockSelection.length) {
+      elements.advisorStatus.textContent = "Clear or apply the active stress test before applying recovery. The recovery suggestion was computed against the previewed plan.";
+      return;
+    }
     if (!advisorRecovery || !advisorRecovery.ok || !advisorRecovery.recoveredWorkspace) {
       return;
     }
@@ -3540,8 +3592,20 @@
       const reallocText = moved.map(function describeMove(course) {
         return course.courseName + " " + (course.deltaMinutes > 0 ? "+" : "") + course.deltaMinutes + "m";
       }).join(", ");
-      parts.push("<p class='calibration-invariants'>Hours reallocated: " + escapeHtml(reallocText) +
-        ". Freed " + realloc.freedMinutes + " min from mastered topics, absorbed " + realloc.absorbedMinutes + " min into weak topics.</p>");
+      parts.push("<p class='calibration-invariants'>Hours reallocated: " + escapeHtml(reallocText) + ".</p>");
+    }
+    // v21 P1-2: Report per-topic time movements factually, without inferring mastery from
+    // the sign of a delta. The optimizer can shift minutes between tested topics for many
+    // reasons (spacing, other courses' needs); a topic losing minutes was not necessarily
+    // "mastered". Show every tested topic row even when the course net is zero.
+    const testedTopicMoves = (realloc.topics || []).filter(function onlyTestedMoved(topic) {
+      return topic.tested && topic.deltaMinutes !== 0;
+    });
+    if (testedTopicMoves.length) {
+      const topicMoveText = testedTopicMoves.map(function describeTopicMove(topic) {
+        return topic.topicName + " " + (topic.deltaMinutes > 0 ? "+" : "") + topic.deltaMinutes + "m";
+      }).join(", ");
+      parts.push("<p class='calibration-invariants'>Tested topic time changes: " + escapeHtml(topicMoveText) + ".</p>");
     }
 
     // Invariant proof.
