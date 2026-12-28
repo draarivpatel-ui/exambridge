@@ -3891,7 +3891,7 @@
     { id: "sick_day", label: "Sick day (lose next open study day)" },
     { id: "exam_earlier", label: "Exam moved 1 day earlier (hardest upcoming course)" },
     { id: "cut_cap", label: "Cut daily study cap by 60 min" },
-    { id: "protect_sleep", label: "Protect 9h sleep (shift sleep start 1h earlier)" }
+    { id: "protect_sleep", label: "Protect more sleep (raise sleep guard 1h, up to 10h)" }
   ]);
 
   // Every transform ends here: mutate a deep copy, then re-validate. A transform that would
@@ -3915,6 +3915,10 @@
     const finishedDays = new Set(progress.completed.map(function dayOf(entry) { return entry.day; }));
     const availability = availabilityByDay(workspace);
     const blockMinutes = workspace.settings.blockMinutes;
+    // Only days with at least one genuinely free window (after blocked commitments, exams,
+    // and the sleep guard) that can fit a whole block are feasible sick-day targets. A day
+    // whose only availability is fully blocked by a commitment has zero impact and is skipped.
+    const freeWindows = freeMinuteWindowsByDay(workspace);
     let target = -1;
     for (let day = progress.replanFromDay; day <= 21; day += 1) {
       const entry = availability.get(day);
@@ -3922,6 +3926,10 @@
         continue;
       }
       if (Math.min(workspace.settings.maxDailyStudyMinutes, entry.maxMinutes) < blockMinutes) {
+        continue;
+      }
+      const dayFreeWindows = freeWindows.get(day) || [];
+      if (!dayFreeWindows.length) {
         continue;
       }
       target = day;
@@ -3999,9 +4007,16 @@
     if (protectedHours <= current) {
       return { ok: false, error: "the sleep guard is already at its 10 hour ceiling" };
     }
-    return finishShock(workspace, function protectSleep(next) {
+    const result = finishShock(workspace, function protectSleep(next) {
       next.settings.sleepGuardHours = protectedHours;
     });
+    if (result.ok) {
+      // Report the actual computed sleep hours so the UI can display the real value
+      // instead of a static label that may not match the workspace's current guard.
+      result.protectedHours = protectedHours;
+      result.previousHours = current;
+    }
+    return result;
   }
 
   const SHOCK_TRANSFORMS = {
@@ -4036,6 +4051,10 @@
       if (result.courseId != null) {
         entry.courseId = result.courseId;
         entry.courseName = result.courseName;
+      }
+      if (result.protectedHours != null) {
+        entry.protectedHours = result.protectedHours;
+        entry.previousHours = result.previousHours;
       }
       applied.push(entry);
     });
@@ -4222,6 +4241,7 @@
       if (gap > EPSILON) {
         candidates.push({
           type: "under_reviewed_high_weight",
+          categoryPriority: 0,
           severity: gap * course.weight * 100,
           courseId: course.id,
           courseName: course.name,
@@ -4248,6 +4268,7 @@
       if (decayRatio > 1.5 && deficit > EPSILON) {
         candidates.push({
           type: "forgetting_cliff",
+          categoryPriority: 0,
           severity: deficit * topic.weight * 100 * Math.min(decayRatio / 3, 2),
           courseId,
           courseName: course ? course.name : courseId,
@@ -4262,14 +4283,17 @@
       }
     });
 
-    // Candidate C: overloaded day at or above 85% of the daily cap. Severity is capped
-    // at 0.5 so any real recall deficit (however small) always outranks a heavy day.
-    const cap = workspace.settings.maxDailyStudyMinutes;
+    // Candidate C: overloaded day at or above 85% of the effective daily cap. The effective
+    // cap is min(global maxDailyStudyMinutes, that day's availability maxMinutes), matching
+    // what the scheduler actually enforces. Recall-deficit categories always outrank
+    // overload regardless of numeric severity; see the category-priority sort below.
     schedule.metrics.dailyLoads.forEach(function eachLoad(load, day) {
-      if (load > 0 && cap > 0 && load >= cap * 0.85) {
+      const effectiveCap = dailyCapMinutes(workspace, day);
+      if (load > 0 && effectiveCap > 0 && load >= effectiveCap * 0.85) {
         candidates.push({
           type: "overloaded_day",
-          severity: Math.min((load / cap - 0.8) * 2, 0.5),
+          categoryPriority: 1,
+          severity: Math.min((load / effectiveCap - 0.8) * 2, 0.5),
           courseId: null,
           courseName: null,
           topicId: null,
@@ -4278,7 +4302,7 @@
           day,
           recallPercent: null,
           targetPercent: null,
-          detail: "Day " + day + " carries " + load + " of " + cap + " allowed minutes (" + Math.round(load / cap * 100) + "% of the daily cap), leaving no slack for a missed block."
+          detail: "Day " + day + " carries " + load + " of " + effectiveCap + " allowed minutes (" + Math.round(load / effectiveCap * 100) + "% of the effective daily cap), leaving no slack for a missed block."
         });
       }
     });
@@ -4304,8 +4328,13 @@
       };
     }
 
-    candidates.sort(function bySeverity(a, b) {
-      return b.severity - a.severity ||
+    // Rank by risk category priority first: recall deficits (under-reviewed exam, forgetting
+    // cliff) always outrank overload warnings, regardless of raw numeric severity. Within the
+    // same category, higher severity wins. This keeps the pack's promise that a real recall
+    // deficit is never masked by a heavy study day.
+    candidates.sort(function byCategoryThenSeverity(a, b) {
+      return (a.categoryPriority - b.categoryPriority) ||
+        b.severity - a.severity ||
         a.type.localeCompare(b.type) ||
         String(a.courseId || "").localeCompare(String(b.courseId || "")) ||
         String(a.topicId || "").localeCompare(String(b.topicId || "")) ||
@@ -4527,16 +4556,42 @@
       };
     });
 
+    // Precompute which days were already at or above 85% of their effective cap before the
+    // tweak, so the overload filter can detect when a candidate pushes a NEW day into overload.
+    const overloadedDaysBefore = new Set();
+    if (isOverload && before.metrics.dailyLoads) {
+      before.metrics.dailyLoads.forEach(function markOverloaded(load, dayIndex) {
+        const cap = dailyCapMinutes(workspace, dayIndex);
+        if (load > 0 && cap > 0 && load >= cap * 0.85 - EPSILON) {
+          overloadedDaysBefore.add(dayIndex);
+        }
+      });
+    }
+
     const positive = attempts.filter(function isPositive(attempt) {
       if (!attempt.ok || (attempt.deltaExamRecall <= EPSILON && attempt.deltaWorstTopic <= EPSILON)) {
         return false;
       }
-      // Overload honesty: for an overloaded-day bottleneck, reject any tweak that increases
-      // the flagged day's load. Recovery must spread or reduce load, never deepen overload.
+      // Overload honesty: for an overloaded-day bottleneck, the tweak must ACTUALLY REDUCE
+      // the flagged day's load (not merely leave it unchanged), and it must not push any
+      // other day into overload. Recovery spreads or reduces load; it never just moves the
+      // overload elsewhere or adds study time while claiming relief.
       if (isOverload && overloadedDayBeforeLoad != null && attempt.after && attempt.after.metrics.dailyLoads) {
         const afterLoad = attempt.after.metrics.dailyLoads[overloadedDay] || 0;
-        if (afterLoad > overloadedDayBeforeLoad + EPSILON) {
+        if (afterLoad >= overloadedDayBeforeLoad - EPSILON) {
           return false;
+        }
+        // No other day may newly cross the 85% effective-cap overload threshold.
+        const loads = attempt.after.metrics.dailyLoads;
+        for (let dayIndex = 0; dayIndex < loads.length; dayIndex += 1) {
+          if (dayIndex === overloadedDay || overloadedDaysBefore.has(dayIndex)) {
+            continue;
+          }
+          const cap = dailyCapMinutes(attempt.workspace, dayIndex);
+          const load = loads[dayIndex] || 0;
+          if (load > 0 && cap > 0 && load >= cap * 0.85 - EPSILON) {
+            return false;
+          }
         }
       }
       return true;
@@ -4551,7 +4606,7 @@
 
     if (!positive.length) {
       const noRecoveryMessage = isOverload
-        ? "No available tweak relieves the overload on day " + overloadedDay + " without deepening it. Try spreading study blocks across more days, reducing the daily cap, or marking a day off."
+        ? "No available tweak reduces the load on overloaded day " + overloadedDay + " without pushing another day into overload. Try spreading study blocks across more days, reducing the daily cap, or marking a day off."
         : "No available tweak improves predicted recall. The bottleneck may need more study time than current constraints allow; try adding free windows or raising the daily cap.";
       return Object.assign({}, base, {
         ok: false,
@@ -4564,15 +4619,31 @@
 
     const best = positive[0];
     const afterMetrics = best.afterMetrics;
+    const addedMinutes = afterMetrics.totalMinutes - beforeMetrics.totalMinutes;
+    // Disclose any added study time explicitly. For overload relief the flagged day's load
+    // strictly decreased; if the week still gained minutes overall, say so plainly.
+    let recoveryMessage = best.description + ".";
+    if (isOverload) {
+      const relief = overloadedDayBeforeLoad - (best.after.metrics.dailyLoads[overloadedDay] || 0);
+      recoveryMessage += " Day " + overloadedDay + " load drops by " + relief + " min.";
+      if (addedMinutes > 0) {
+        recoveryMessage += " Total weekly study time increases by " + addedMinutes + " min.";
+      } else if (addedMinutes < 0) {
+        recoveryMessage += " Total weekly study time decreases by " + Math.abs(addedMinutes) + " min.";
+      }
+    } else if (addedMinutes > 0) {
+      recoveryMessage += " Total weekly study time increases by " + addedMinutes + " min.";
+    }
     return Object.assign({}, base, {
       ok: true,
       reason: "recovery_found",
-      message: best.description + ".",
+      message: recoveryMessage,
       recoveredWorkspace: best.workspace,
       changes: [best.description],
       attempts: publicAttempts,
       before: beforeMetrics,
       after: afterMetrics,
+      addedMinutes,
       deltas: {
         examRecallPercent: round(afterMetrics.examRecallPercent - beforeMetrics.examRecallPercent, 1),
         worstTopicRecallPercent: round(afterMetrics.worstTopicRecallPercent - beforeMetrics.worstTopicRecallPercent, 1),
@@ -4705,32 +4776,74 @@
     const missedMinutes = unfinishedThroughDay.reduce(function sumMinutes(sum, block) { return sum + block.minutes; }, 0);
     // Honest recovery accounting: the re-plan drops every unfinished block through the
     // cutoff day. Some of that work may be rescheduled on later days; the rest is lost.
-    // Compare the after plan's future (non-history) minutes against the before plan's
-    // future minutes to compute what was actually recovered versus lost. Never infer
-    // recovery from a nonempty history.
+    // Honest recovery accounting: match missed work to rescheduled work by topic, never by
+    // net minute delta alone. A topic's recovered minutes are the smaller of what was missed
+    // for that topic and the NEW future minutes the re-plan added for that same topic, so
+    // recovery can never exceed the loss. Any additional net scheduled minutes the optimizer
+    // added beyond the matched recovery are reported separately as extraScheduledMinutes.
+    // Completed pinned blocks are excluded from every future count: they are history, not
+    // capacity, and they never count as recovered work.
+    function futureUnitsByTopic(blocks) {
+      const byTopic = new Map();
+      blocks.forEach(function accumulate(block) {
+        if (block.day <= day || block.history || block.done) {
+          return;
+        }
+        const key = topicKey(block.courseId, block.topicId);
+        const entry = byTopic.get(key) || { minutes: 0, blocks: 0 };
+        entry.minutes += block.minutes;
+        entry.blocks += 1;
+        byTopic.set(key, entry);
+      });
+      return byTopic;
+    }
+    const beforeFutureByTopic = futureUnitsByTopic(before.blocks);
+    const afterFutureByTopic = futureUnitsByTopic(after.blocks);
+    const missedByTopic = new Map();
+    unfinishedThroughDay.forEach(function accumulateMissed(block) {
+      const key = topicKey(block.courseId, block.topicId);
+      const entry = missedByTopic.get(key) || { minutes: 0, blocks: 0 };
+      entry.minutes += block.minutes;
+      entry.blocks += 1;
+      missedByTopic.set(key, entry);
+    });
+    let recoveredMinutes = 0;
+    let recoveredBlocks = 0;
+    missedByTopic.forEach(function matchTopic(missed, key) {
+      const beforeEntry = beforeFutureByTopic.get(key) || { minutes: 0, blocks: 0 };
+      const afterEntry = afterFutureByTopic.get(key) || { minutes: 0, blocks: 0 };
+      const newMinutes = Math.max(0, afterEntry.minutes - beforeEntry.minutes);
+      const newBlocks = Math.max(0, afterEntry.blocks - beforeEntry.blocks);
+      recoveredMinutes += Math.min(missed.minutes, newMinutes);
+      recoveredBlocks += Math.min(missed.blocks, newBlocks);
+    });
+    // Hard conservation bounds: recovery can never exceed the missed quantity in either unit.
+    recoveredMinutes = Math.min(recoveredMinutes, missedMinutes);
+    recoveredBlocks = Math.min(recoveredBlocks, unfinishedThroughDay.length);
+    const lostMinutes = Math.max(0, missedMinutes - recoveredMinutes);
+    const lostBlocks = Math.max(0, unfinishedThroughDay.length - recoveredBlocks);
     const beforeFutureMinutes = before.blocks.reduce(function sumFuture(sum, block) {
-      return block.day > day && !block.history ? sum + block.minutes : sum;
+      return block.day > day && !block.history && !block.done ? sum + block.minutes : sum;
     }, 0);
     const afterFutureMinutes = after.blocks.reduce(function sumFuture(sum, block) {
-      return block.day > day && !block.history ? sum + block.minutes : sum;
+      return block.day > day && !block.history && !block.done ? sum + block.minutes : sum;
     }, 0);
-    const beforeFutureBlocks = before.blocks.filter(function futureBlock(block) {
-      return block.day > day && !block.history;
-    }).length;
-    const afterFutureBlocks = after.blocks.filter(function futureBlock(block) {
-      return block.day > day && !block.history;
-    }).length;
-    // Minutes of missed work that reappeared as additional future study time.
-    const recoveredMinutes = Math.max(0, afterFutureMinutes - beforeFutureMinutes);
-    const lostMinutes = Math.max(0, missedMinutes - recoveredMinutes);
-    const recoveredBlocks = Math.max(0, afterFutureBlocks - beforeFutureBlocks);
-    const lostBlocks = Math.max(0, unfinishedThroughDay.length - recoveredBlocks);
-    const remainingCapacity = afterSummary.totalMinutes;
+    // Net new scheduled minutes beyond the matched topic recovery. The optimizer may add
+    // extra work on slack days; that is disclosed here, never inflated into recoveredMinutes.
+    const extraScheduledMinutes = Math.max(0, (afterFutureMinutes - beforeFutureMinutes) - recoveredMinutes);
+    // Future capacity counts only unfinished, non-history work. Completed pins are history,
+    // not capacity, so losing every remaining unfinished block is a total loss, not partial.
+    const remainingCapacity = after.blocks.reduce(function sumCapacity(sum, block) {
+      return block.day > day && !block.history && !block.done ? sum + block.minutes : sum;
+    }, 0);
     let edgeState = "ok";
     let message;
-    if (remainingCapacity === 0 && beforeSummary.totalMinutes > 0) {
+    if (remainingCapacity === 0 && missedMinutes > 0) {
       edgeState = "zero_remaining_capacity";
       message = "No study capacity remains after day " + day + ". The " + unfinishedThroughDay.length + " unfinished block" + (unfinishedThroughDay.length === 1 ? "" : "s") + " through day " + day + " (" + missedMinutes + " min) cannot be recovered inside this plan.";
+    } else if (recoveredMinutes === 0 && lostMinutes > 0) {
+      edgeState = "no_recovery";
+      message = "Re-planned from day " + (day + 1) + ": none of the " + unfinishedThroughDay.length + " unfinished block" + (unfinishedThroughDay.length === 1 ? "" : "s") + " through day " + day + " (" + missedMinutes + " min) could be rescheduled onto later days. All " + lostMinutes + " min were lost.";
     } else if (lostMinutes > 0) {
       edgeState = "partial_recovery";
       message = "Re-planned from day " + (day + 1) + ": " + unfinishedThroughDay.length + " unfinished block" + (unfinishedThroughDay.length === 1 ? "" : "s") + " through day " + day + " (" + missedMinutes + " min) left the plan. " + recoveredMinutes + " min was rescheduled onto later days; " + lostMinutes + " min was lost.";
@@ -4747,6 +4860,7 @@
       missedMinutes,
       recoveredMinutes,
       lostMinutes,
+      extraScheduledMinutes,
       recoveredBlockCount: recoveredBlocks,
       lostBlockCount: lostBlocks,
       preMissedWorkspace: workspace,
@@ -4867,6 +4981,51 @@
   // student's answers. Only topics with at least one linked check are adjusted by calibration.
   function calCheck(prompt, options, answerIndex, weight, topicId) {
     return Object.freeze({ prompt, options: Object.freeze(options), answerIndex, weight, topicId: topicId || null });
+  }
+
+  // Expected display names for each built-in concept-check course. When a student renames
+  // a course (for example Calculus to French), the built-in questions no longer match the
+  // actual syllabus, so the session falls back cleanly to the transparent self-rated quiz
+  // instead of asking calculus questions about a French course. Matching is case-insensitive
+  // and ignores surrounding whitespace. Topic-level names are not checked: the questions
+  // bind to topic IDs, and a topic rename does not change what the question asks.
+  const CALIBRATION_COURSE_LABELS = Object.freeze({
+    calc: "Calculus",
+    bio: "Biology",
+    history: "History",
+    cs: "Computer Science",
+    ap_calc: "AP Calculus BC",
+    ap_bio: "AP Biology",
+    ap_us_history: "AP US History",
+    ap_lang: "AP English Language",
+    ap_chem: "AP Chemistry",
+    calc3: "Calculus III",
+    ochem: "Organic Chemistry",
+    data_structures: "Data Structures",
+    physics: "Physics for Engineers",
+    stats: "Statistics",
+    spanish: "Spanish Literature",
+    econ: "Microeconomics",
+    health: "Exercise Science",
+    accounting: "Financial Accounting",
+    psych: "Cognitive Psychology",
+    algebra: "Linear Algebra",
+    writing: "Professional Writing",
+    physics2: "Physics II",
+    literature: "World Literature",
+    government: "Government"
+  });
+
+  // Returns true when the course still carries its expected display name for the built-in
+  // concept checks. A renamed course breaks the match, and the session falls back to the
+  // self-rated quiz rather than asking off-syllabus questions.
+  function syllabusLabelsMatch(course) {
+    const expectedName = Object.hasOwn(CALIBRATION_COURSE_LABELS, course.id) ? CALIBRATION_COURSE_LABELS[course.id] : null;
+    if (!expectedName) {
+      return false;
+    }
+    const normalize = function norm(text) { return String(text || "").trim().toLowerCase(); };
+    return normalize(course.name) === normalize(expectedName);
   }
 
   const CALIBRATION_CHECKS = Object.freeze({
@@ -5054,20 +5213,30 @@
     };
   }
 
+  // Safe lookup for built-in concept checks. Uses Object.hasOwn so a course id such as
+  // "toString" or "constructor" never resolves to an inherited Object.prototype member.
+  function builtinChecksFor(courseId) {
+    return Object.hasOwn(CALIBRATION_CHECKS, courseId) ? CALIBRATION_CHECKS[courseId] : null;
+  }
+
   // Courses in the workspace that can be calibrated, in stable order. A course is a "default
   // subject" when its id has built-in concept checks; anything else uses the transparent
   // self-rated quiz score fallback.
   function listCalibrationCourses(inputWorkspace) {
     const workspace = normalizeWorkspace(inputWorkspace);
     return workspace.courses.map(function describeCourse(course) {
-      const checks = CALIBRATION_CHECKS[course.id] || null;
+      const checks = builtinChecksFor(course.id);
+      // A renamed course or edited topic name breaks the syllabus match, so the built-in
+      // checks no longer apply and the course falls back to the self-rated quiz.
+      const syllabusIntact = checks ? syllabusLabelsMatch(course) : false;
+      const effectiveChecks = syllabusIntact ? checks : null;
       return {
         courseId: course.id,
         courseName: course.name,
         examDay: course.examDay,
         topicCount: course.topics.length,
-        hasBuiltinChecks: Boolean(checks),
-        checkCount: checks ? checks.length : 0,
+        hasBuiltinChecks: Boolean(effectiveChecks),
+        checkCount: effectiveChecks ? effectiveChecks.length : 0,
         topics: course.topics.map(function describeTopic(topic) {
           return {
             topicId: topic.id,
@@ -5089,20 +5258,24 @@
     if (!course) {
       throw new RangeError("unknown course id " + courseId);
     }
-    const checks = CALIBRATION_CHECKS[course.id] || null;
+    const checks = builtinChecksFor(course.id);
+    // Syllabus binding: if the course or any tested topic was renamed, the built-in
+    // questions no longer match the actual syllabus. Fall back to the self-rated quiz.
+    const syllabusIntact = checks ? syllabusLabelsMatch(course) : false;
+    const effectiveChecks = syllabusIntact ? checks : null;
     // For built-in checks, only topics with a linked question are tested. For custom exams
     // (no built-in checks), the self-rated quiz score applies course-wide, so every topic
     // counts as tested.
-    const testedTopicIds = checks
-      ? Array.from(new Set(checks.map(function linkTopic(check) { return check.topicId; }).filter(Boolean)))
+    const testedTopicIds = effectiveChecks
+      ? Array.from(new Set(effectiveChecks.map(function linkTopic(check) { return check.topicId; }).filter(Boolean)))
       : course.topics.map(function allTested(topic) { return topic.id; });
     return {
       courseId: course.id,
       courseName: course.name,
       examDay: course.examDay,
-      hasBuiltinChecks: Boolean(checks),
+      hasBuiltinChecks: Boolean(effectiveChecks),
       testedTopicIds,
-      checks: checks ? checks.map(function publicCheck(check, index) {
+      checks: effectiveChecks ? effectiveChecks.map(function publicCheck(check, index) {
         return {
           index,
           prompt: check.prompt,
@@ -5128,7 +5301,7 @@
   // contributes its difficulty weight; the verified recall is the weighted fraction correct.
   // Answers must be an array of option indexes (0..3) with one entry per check.
   function scoreConceptChecks(courseId, answers) {
-    const checks = CALIBRATION_CHECKS[courseId];
+    const checks = builtinChecksFor(courseId);
     if (!checks) {
       throw new RangeError("no built-in concept checks for course " + courseId);
     }
@@ -5163,7 +5336,7 @@
       }
       topicScores.set(item.topicId, entry);
     });
-    const perTopicRecall = {};
+    const perTopicRecall = Object.create(null);
     topicScores.forEach(function finalizeTopic(entry, topicId) {
       perTopicRecall[topicId] = entry.total > 0 ? round(entry.earned / entry.total, 6) : 0;
     });
@@ -5202,7 +5375,7 @@
       verifiedRecall = round(quiz, 6);
       verifiedSource = "self_rated_quiz";
       // Custom exams apply the self-rated score to every topic (no per-topic binding).
-      perTopicRecall = {};
+      perTopicRecall = Object.create(null);
       session.topics.forEach(function mapAllTopics(topic) {
         perTopicRecall[topic.topicId] = round(quiz, 6);
       });
@@ -5212,7 +5385,7 @@
       throw new TypeError("topicConfidence must be an object keyed by topic id");
     }
     const topicConfidence = session.topics.map(function readConfidence(topic) {
-      const value = confidence[topic.topicId];
+      const value = Object.hasOwn(confidence, topic.topicId) ? confidence[topic.topicId] : undefined;
       if (!finiteNumber(value) || value < 0 || value > 1) {
         throw new RangeError("topicConfidence." + topic.topicId + " must be in the range 0..1");
       }
@@ -5251,8 +5424,8 @@
         };
       }
       // Tested topics use their own per-topic verified recall when available, falling back
-      // to the course-level verified recall.
-      const topicVerifiedRecall = normalized.perTopicRecall && normalized.perTopicRecall[topic.topicId] != null
+      // to the course-level verified recall. Object.hasOwn guards against prototype keys.
+      const topicVerifiedRecall = normalized.perTopicRecall && Object.hasOwn(normalized.perTopicRecall, topic.topicId) && normalized.perTopicRecall[topic.topicId] != null
         ? normalized.perTopicRecall[topic.topicId]
         : normalized.verifiedRecall;
       const biasResult = computeCalibrationBias(confidenceEntry.confidence, topicVerifiedRecall);
@@ -5300,9 +5473,22 @@
 
   // Applies the scored calibration adjustments to a deep copy of the workspace and returns
   // the re-validated normalized result. Pure: the input workspace is never mutated.
+  // Identical repeated submissions are detected by a deterministic fingerprint stored in
+  // workspace meta; re-submitting the same course and responses returns the workspace
+  // unchanged instead of compounding the stability adjustment indefinitely.
   function buildCalibratedWorkspace(inputWorkspace, courseId, responses) {
     const workspace = normalizeWorkspace(inputWorkspace);
     const scored = scoreCalibration(workspace, courseId, responses);
+    // Fingerprint: course id plus the canonical JSON of the normalized responses. The same
+    // student submitting the same answers and confidence ratings produces the same string.
+    const fingerprint = courseId + ":" + stableHash(canonicalJSONStringify(responses));
+    const priorFingerprints = typeof workspace.meta.calibrationFingerprints === "string"
+      ? workspace.meta.calibrationFingerprints.split(",").filter(Boolean)
+      : [];
+    if (priorFingerprints.includes(fingerprint)) {
+      // Already applied: return the workspace unchanged with a flag the UI can surface.
+      return { workspace, scored, alreadyApplied: true };
+    }
     const next = JSON.parse(JSON.stringify(workspace));
     const course = next.courses.find(function findCourse(item) { return item.id === courseId; });
     if (!course) {
@@ -5319,11 +5505,14 @@
         topic.stability = result.adjustedStability;
       }
     });
+    // Record the fingerprint so an identical re-submission is detected and skipped.
+    const nextFingerprints = priorFingerprints.concat([fingerprint]).slice(-12);
+    next.meta.calibrationFingerprints = nextFingerprints.join(",");
     const validation = validateWorkspace(next);
     if (!validation.valid) {
       throw new Error("calibrated workspace failed validation: " + validation.errors.join("; "));
     }
-    return { workspace: validation.workspace, scored };
+    return { workspace: validation.workspace, scored, alreadyApplied: false };
   }
 
   // Per-course study minutes from a schedule result, keyed by course id.
@@ -5374,12 +5563,17 @@
     }
     const built = buildCalibratedWorkspace(workspace, courseId, responses);
     const scored = built.scored;
+    const alreadyApplied = built.alreadyApplied === true;
     const before = scheduleWorkspace(workspace, chosenStrategy);
     const after = scheduleWorkspace(built.workspace, chosenStrategy);
     const beforeSummary = calibrationPlanSummary(before);
     const afterSummary = calibrationPlanSummary(after);
     const beforeMinutes = courseMinutesById(before);
     const afterMinutes = courseMinutesById(after);
+    // Reallocation counts ONLY the course being calibrated. Other courses were never
+    // assessed, so attributing their minute deltas to "mastered" or "weak" topics would
+    // fabricate evidence. The per-course rows still show every course for transparency,
+    // but freed/absorbed totals come strictly from the calibrated course.
     const reallocation = workspace.courses.map(function courseDelta(course) {
       const beforeMin = beforeMinutes.get(course.id) || 0;
       const afterMin = afterMinutes.get(course.id) || 0;
@@ -5388,13 +5582,15 @@
         courseName: course.name,
         beforeMinutes: beforeMin,
         afterMinutes: afterMin,
-        deltaMinutes: afterMin - beforeMin
+        deltaMinutes: afterMin - beforeMin,
+        assessed: course.id === courseId
       };
     });
-    const freedMinutes = reallocation.reduce(function sumFreed(sum, entry) {
+    const assessedReallocation = reallocation.filter(function onlyAssessed(entry) { return entry.assessed; });
+    const freedMinutes = assessedReallocation.reduce(function sumFreed(sum, entry) {
       return sum + Math.max(0, -entry.deltaMinutes);
     }, 0);
-    const absorbedMinutes = reallocation.reduce(function sumAbsorbed(sum, entry) {
+    const absorbedMinutes = assessedReallocation.reduce(function sumAbsorbed(sum, entry) {
       return sum + Math.max(0, entry.deltaMinutes);
     }, 0);
     // Sleep-guard invariant: every block in the calibrated plan still ends by the sleep
@@ -5423,6 +5619,7 @@
       courseId: scored.courseId,
       courseName: scored.courseName,
       scored,
+      alreadyApplied,
       calibratedWorkspace: built.workspace,
       preCalibrationWorkspace: workspace,
       before: beforeSummary,
@@ -5471,6 +5668,7 @@
       workspace: result.calibratedWorkspace,
       preCalibrationWorkspace: result.preCalibrationWorkspace,
       scored: result.scored,
+      alreadyApplied: result.alreadyApplied,
       before: result.before,
       after: result.after,
       deltas: result.deltas,

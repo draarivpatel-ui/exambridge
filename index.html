@@ -130,7 +130,7 @@
         <button type="button" class="shock-toggle" data-shock="sick_day" aria-pressed="false" aria-label="Sick day: lose the next open study day">Sick day</button>
         <button type="button" class="shock-toggle" data-shock="exam_earlier" aria-pressed="false" aria-label="Exam moved 1 day earlier for the hardest upcoming course">Exam 1 day earlier</button>
         <button type="button" class="shock-toggle" data-shock="cut_cap" aria-pressed="false" aria-label="Cut the daily study cap by 60 minutes">Cut cap 60 min</button>
-        <button type="button" class="shock-toggle" data-shock="protect_sleep" aria-pressed="false" aria-label="Protect 9 hours of sleep by shifting sleep start 1 hour earlier">Protect 9h sleep</button>
+        <button type="button" class="shock-toggle" data-shock="protect_sleep" aria-pressed="false" aria-label="Protect more sleep by raising the sleep guard 1 hour, up to 10 hours">Protect more sleep</button>
       </div>
       <div id="shock-deltas" class="shock-deltas" aria-live="polite"><p class="shock-empty">Toggle a shock to see the exact before vs after impact on your plan. Nothing changes until you apply it.</p></div>
       <div class="action-row compact-actions">
@@ -310,6 +310,15 @@
           </div>
           <input type="text" id="invite-link-output" class="invite-link-output" readonly hidden aria-label="Study-pod invite link">
           <p id="invite-status" class="invite-status" role="status"></p>
+        </section>
+
+        <section class="paper-card editor-card" aria-labelledby="availability-editor-title">
+          <h2 id="availability-editor-title">Personal availability</h2>
+          <details class="editor-details" id="availability-details">
+            <summary id="availability-summary">Edit personal study windows</summary>
+            <p class="editor-help" id="availability-sample-note">The default plan starts Monday May 18, 2026 as a sample week. Pick your own week start date above to move the whole plan.</p>
+            <div id="availability-editor"></div>
+          </details>
         </section>
 
         <section class="paper-card editor-card" aria-labelledby="json-title">

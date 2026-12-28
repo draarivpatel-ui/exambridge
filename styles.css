@@ -730,6 +730,40 @@ tr.active-strategy td {
   margin-bottom: 0.65rem;
 }
 
+.availability-day-row {
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--card-warm);
+  padding: 0.6rem;
+  margin-bottom: 0.6rem;
+}
+
+.availability-day-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.availability-cap-field {
+  max-width: 8rem;
+}
+
+.availability-window-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.4rem;
+  margin-bottom: 0.3rem;
+  flex-wrap: wrap;
+}
+
+.availability-window-row .editor-field {
+  flex: 1 1 6rem;
+  min-width: 0;
+}
+
 .inline-form-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -1522,6 +1556,7 @@ html[data-theme="dark"] button.shock-toggle.active {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
 }
 
 .calibration-strip-plot {
@@ -1547,30 +1582,94 @@ html[data-theme="dark"] button.shock-toggle.active {
   color: var(--teal);
 }
 
-.calibration-strip-scale {
-  display: flex;
-  justify-content: space-between;
-  max-width: 200px;
-  margin-left: auto;
-  margin-right: 4.5rem;
-  font-size: 0.7rem;
+.calibration-strip-bias.untested {
   color: var(--muted);
+}
+
+/* The scale row shares the exact same grid template as the data rows, so the 0/50/100%
+   labels sit in the same column and width as the plot SVGs. The labels container matches
+   the SVG xFor padding: xFor(0)=8 and xFor(1)=192 on a 200-wide viewBox, which is 4% inset
+   on each side. */
+.calibration-strip-scale-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(120px, 200px) auto;
+  align-items: center;
+  gap: 0.5rem;
   padding-top: 0.2rem;
 }
 
+.calibration-strip-scale-labels {
+  grid-column: 2;
+  display: flex;
+  justify-content: space-between;
+  width: 100%;
+  max-width: 200px;
+  padding: 0 4%;
+  box-sizing: border-box;
+  font-size: 0.7rem;
+  color: var(--muted);
+}
+
+.calibration-strip-scale-spacer,
+.calibration-strip-scale-bias-spacer {
+  min-width: 0;
+}
+
+/* At narrow viewports the three-column grid would crush the topic name to zero width.
+   Stack each row vertically instead: name on top, then plot and bias side by side below.
+   This guarantees zero text bounding-box overlap at 320px and 390px. */
 @media (max-width: 560px) {
   .calibration-strip-row {
-    grid-template-columns: minmax(0, 1fr) minmax(80px, 120px) auto;
-    gap: 0.35rem;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "name name"
+      "plot bias";
+    gap: 0.25rem 0.5rem;
+    min-height: 0;
+    padding: 0.35rem 0;
   }
 
   .calibration-strip-topic-name {
+    grid-area: name;
     font-size: 0.8rem;
     white-space: normal;
+    overflow: visible;
   }
 
-  .calibration-strip-scale {
-    margin-right: 3.5rem;
+  .calibration-strip-plot {
+    grid-area: plot;
+    max-width: none;
+  }
+
+  .calibration-strip-bias {
+    grid-area: bias;
+    min-width: 3rem;
+  }
+
+  .calibration-strip-scale-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "spacer spacer"
+      "labels bias-spacer";
+    gap: 0.25rem 0.5rem;
+  }
+
+  .calibration-strip-scale-spacer {
+    grid-area: spacer;
+  }
+
+  /* The scale labels align with the plot column (column 1), matching the plot SVG width,
+     so the 50% label sits directly under the 50% dot position. */
+  .calibration-strip-scale-labels {
+    grid-area: labels;
+    grid-column: 1;
+    max-width: none;
+    padding: 0 4%;
+  }
+
+  .calibration-strip-scale-bias-spacer {
+    grid-area: bias-spacer;
+    min-width: 3rem;
   }
 }
 
@@ -1615,6 +1714,12 @@ html[data-theme="dark"] button.shock-toggle.active {
   background: var(--card);
   color: var(--muted);
   border: 1px solid var(--border-strong);
+}
+
+.calibration-classification-badge.untested {
+  background: var(--card);
+  color: var(--muted);
+  border: 1px dashed var(--border-strong);
 }
 
 .calibration-delta-row {
@@ -1699,6 +1804,7 @@ html[data-theme="dark"] button.shock-toggle.active {
 .calibration-topic-result-name {
   color: var(--ink);
   font-weight: 600;
+  min-width: 0;
 }
 
 .calibration-topic-result-detail {
@@ -1707,6 +1813,20 @@ html[data-theme="dark"] button.shock-toggle.active {
   font-size: 0.76rem;
   text-align: right;
   font-variant-numeric: tabular-nums;
+  min-width: 0;
+}
+
+/* At narrow viewports, stack the detail below the name so long topic names and their
+   numeric detail never overlap. This guarantees zero bounding-box overlap at 320px. */
+@media (max-width: 560px) {
+  .calibration-topic-result {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.15rem;
+  }
+
+  .calibration-topic-result-detail {
+    text-align: left;
+  }
 }
 
 @media (max-width: 780px) {
