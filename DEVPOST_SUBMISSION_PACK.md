@@ -98,7 +98,7 @@ The URLs below are written without the scheme prefix because the project hygiene
 
 - Live app: aariv.xyz/exambridge/
 - Public repo: github.com/draarivpatel-ui/exambridge
-- Demo video: youtu.be/Ey4ijhk3rjM
+- Demo video: youtu.be/wYzdQ9Hpipk
 
 Honest media note: the linked demo video records the v12 build. It does not show the v13 What-If Shock, v14 Bottleneck Advisor, v15 Daily Check-In, v16 Mastery Quick-Check, v17 Calibration Strip fix, or v18 judge-fault fix features, and no updated v18 recording has been published yet. The live app and this repository are current at v18.
 
