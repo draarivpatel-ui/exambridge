@@ -163,11 +163,12 @@
           <span>Day to simulate</span>
           <select id="checkin-day-select"></select>
         </label>
-        <button type="button" class="primary-button" id="simulate-missed-day-button">Simulate Missed Day</button>
+        <button type="button" class="primary-button" id="simulate-missed-day-button">Preview Missed Day</button>
+        <button type="button" class="primary-button" id="apply-missed-day-button" disabled>Apply Re-plan</button>
         <button type="button" id="undo-missed-day-button" disabled>Exact Undo</button>
       </div>
       <div id="checkin-deltas" class="checkin-deltas" aria-live="polite">
-        <p class="checkin-empty">Pick a day and simulate a missed day to see the exact before vs after impact on recall and mastery. Nothing changes until the re-plan runs.</p>
+        <p class="checkin-empty">Pick a day and preview a missed day to see the exact before vs after impact on recall and mastery. Nothing changes until you press Apply Re-plan.</p>
       </div>
       <p id="checkin-status" class="copy-status" role="status"></p>
     </section>

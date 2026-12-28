@@ -917,7 +917,7 @@ test("Sol review: full-width CSV formula prefixes and Markdown brackets are neut
 test("Sol review: service worker only deletes its own older caches", async function () {
   const swCode = readFileSync(path.join(projectRoot, "sw.js"), "utf8");
   const currentName = /CACHE_PREFIX\s*=\s*"([^"]+)"/.exec(swCode)[1] + /CACHE_NAME\s*=\s*CACHE_PREFIX\s*\+\s*"([^"]+)"/.exec(swCode)[1];
-  equal(currentName, "exambridge-cache-v17", "core asset changes ship in a bumped service-worker cache");
+  equal(currentName, "exambridge-cache-v18", "core asset changes ship in a bumped service-worker cache");
   const listeners = {};
   const deleted = [];
   const fakeCaches = {
@@ -3175,10 +3175,18 @@ test("v15: simulateMissedDay runs the real optimizer and returns exact before/af
   const workspace = engine.normalizeWorkspace(presets.getPreset("study_pod_four"));
   const preview = engine.simulateMissedDay(workspace, 1, "spaced_optimal");
   ok(preview.ok, "simulation succeeds for a mid-plan day with unfinished blocks");
-  equal(preview.edgeState, "ok", "edge state is ok for a normal missed day");
+  ok(preview.edgeState === "ok" || preview.edgeState === "partial_recovery", "edge state is ok or partial_recovery for a normal missed day");
   equal(preview.day, 1, "the requested day is echoed back");
   ok(preview.missedBlockCount > 0, "at least one block was missed");
   ok(preview.missedMinutes > 0, "missed minutes are positive");
+  // v18: honest recovery accounting fields are present.
+  ok(typeof preview.recoveredMinutes === "number", "recoveredMinutes is numeric");
+  ok(typeof preview.lostMinutes === "number", "lostMinutes is numeric");
+  ok(typeof preview.recoveredBlockCount === "number", "recoveredBlockCount is numeric");
+  ok(typeof preview.lostBlockCount === "number", "lostBlockCount is numeric");
+  ok(preview.recoveredMinutes >= 0, "recoveredMinutes is non-negative");
+  ok(preview.lostMinutes >= 0, "lostMinutes is non-negative");
+  equal(preview.recoveredMinutes + preview.lostMinutes, preview.missedMinutes, "recovered + lost equals missed minutes");
   ok(preview.before && preview.after, "before and after summaries are present");
   ok(typeof preview.deltas.examRecallPercent === "number", "exam recall delta is numeric");
   ok(typeof preview.deltas.worstTopicRecallPercent === "number", "worst topic delta is numeric");
@@ -3461,10 +3469,10 @@ test("v15 regression: the check-in and heatmap HTML elements exist and are wired
   ok(/<button type="button" id="undo-missed-day-button"/.test(html), "undo is a real button");
 });
 
-test("v17 regression: the service worker cache is bumped to v17", function () {
+test("v18 regression: the service worker cache is bumped to v18", function () {
   const sw = readFileSync(path.join(projectRoot, "sw.js"), "utf8");
-  ok(/CACHE_PREFIX \+ "v17"/.test(sw), "sw.js cache name is exambridge-cache-v17");
-  ok(!/"v16"/.test(sw), "sw.js no longer references v16");
+  ok(/CACHE_PREFIX \+ "v18"/.test(sw), "sw.js cache name is exambridge-cache-v18");
+  ok(!/"v17"/.test(sw), "sw.js no longer references v17");
 });
 
 test("v15 regression: the check-in and heatmap styles keep narrow viewports and touch targets", function () {
@@ -3662,19 +3670,25 @@ test("v16: CALIBRATION_CHECKS covers every default preset course with exactly 3 
 
 test("v16: scoreConceptChecks computes the weighted fraction correct deterministically", function () {
   // All correct on calc: weights 1+2+2=5, all earned, verified recall = 1.0.
-  const allCorrect = engine.scoreConceptChecks("calc", [1, 0, 0]);
+  // v18 rebalanced answer keys: calc is [0, 1, 0].
+  const allCorrect = engine.scoreConceptChecks("calc", [0, 1, 0]);
   equal(allCorrect.verifiedRecall, 1, "all correct yields verified recall 1.0");
   equal(allCorrect.correctCount, 3, "all three correct");
   // All wrong on calc.
-  const allWrong = engine.scoreConceptChecks("calc", [0, 1, 1]);
+  const allWrong = engine.scoreConceptChecks("calc", [1, 0, 1]);
   equal(allWrong.verifiedRecall, 0, "all wrong yields verified recall 0.0");
   equal(allWrong.correctCount, 0, "zero correct");
   // Only the weight-1 question correct: 1/5 = 0.2.
-  const onlyFirst = engine.scoreConceptChecks("calc", [1, 1, 1]);
+  const onlyFirst = engine.scoreConceptChecks("calc", [0, 0, 1]);
   almost(onlyFirst.verifiedRecall, 0.2, 1e-9, "only weight-1 correct yields 0.2");
   // Determinism: same answers always produce the same score.
-  const repeat = engine.scoreConceptChecks("calc", [1, 0, 0]);
+  const repeat = engine.scoreConceptChecks("calc", [0, 1, 0]);
   equal(repeat.verifiedRecall, allCorrect.verifiedRecall, "repeated scoring is identical");
+  // v18: per-topic recall is computed for tested topics.
+  ok(allCorrect.perTopicRecall, "perTopicRecall is present");
+  equal(allCorrect.perTopicRecall.calc_limits, 1, "calc_limits per-topic recall is 1.0 when both linked checks are correct");
+  equal(allCorrect.perTopicRecall.calc_integrals, 1, "calc_integrals per-topic recall is 1.0 when its check is correct");
+  ok(!("calc_series" in allCorrect.perTopicRecall), "calc_series has no per-topic recall (untested)");
 });
 
 test("v16: scoreConceptChecks rejects malformed answers", function () {
@@ -3721,7 +3735,7 @@ test("v16: buildCalibrationSession returns checks and topics for a default subje
 test("v16: scoreCalibration produces per-topic bias, classification, and bounded adjustments", function () {
   const workspace = presets.getPreset("study_pod_four");
   const responses = {
-    conceptAnswers: [1, 0, 0],
+    conceptAnswers: [0, 1, 0],
     topicConfidence: { calc_limits: 0.95, calc_integrals: 0.30, calc_series: 0.55 }
   };
   const scored = engine.scoreCalibration(workspace, "calc", responses);
@@ -3731,11 +3745,21 @@ test("v16: scoreCalibration produces per-topic bias, classification, and bounded
   equal(scored.topicResults.length, 3, "three topic results");
   // calc_limits: confidence 0.95 vs verified 1.0 -> bias -0.05 -> calibrated
   const limits = scored.topicResults.find(function find(t) { return t.topicId === "calc_limits"; });
+  equal(limits.tested, true, "calc_limits is tested");
   equal(limits.classification, "calibrated", "0.95 vs 1.0 is calibrated");
   // calc_integrals: confidence 0.30 vs verified 1.0 -> bias -0.70 -> underconfident
   const integrals = scored.topicResults.find(function find(t) { return t.topicId === "calc_integrals"; });
+  equal(integrals.tested, true, "calc_integrals is tested");
   equal(integrals.classification, "underconfident", "0.30 vs 1.0 is underconfident");
   ok(integrals.adjustedStability > integrals.currentStability, "underconfident topic gets a stability raise");
+  // v18: calc_series is untested (no linked concept check), so it must NOT be adjusted.
+  const series = scored.topicResults.find(function find(t) { return t.topicId === "calc_series"; });
+  equal(series.tested, false, "calc_series is not tested");
+  equal(series.classification, "calibrated", "untested topic is classified calibrated");
+  equal(series.stabilityDelta, 0, "untested topic has zero stability delta");
+  equal(series.adjustedStability, series.currentStability, "untested topic keeps its exact current stability");
+  equal(series.bias, 0, "untested topic has zero bias");
+  equal(scored.untestedCount, 1, "one untested topic is counted");
   // Every adjusted stability stays within engine bounds.
   scored.topicResults.forEach(function checkBounds(result) {
     ok(result.adjustedStability >= engine.MIN_STABILITY_DAYS, result.topicId + " stays above MIN_STABILITY_DAYS");
@@ -4049,7 +4073,10 @@ test("v16 regression: the calibration panel styles keep narrow viewports, touch 
   ok(/\.calibration-panel\s*\{/.test(css), "calibration panel rule exists");
   ok(/\.calibration-controls\s*\{/.test(css), "calibration controls rule exists");
   ok(/\.calibration-strip\s*\{/.test(css), "calibration strip rule exists");
-  ok(/\.calibration-strip svg\s*\{/.test(css), "calibration strip svg rule exists");
+  ok(/\.calibration-strip-row\s*\{/.test(css), "calibration strip row rule exists");
+  ok(/\.calibration-strip-topic-name\s*\{/.test(css), "calibration strip topic name rule exists");
+  ok(/\.calibration-strip-bias\s*\{/.test(css), "calibration strip bias rule exists");
+  ok(/\.calibration-strip-plot\s*\{/.test(css), "calibration strip plot rule exists");
   ok(/\.calibration-delta-row\s*\{/.test(css), "calibration delta row rule exists");
   ok(/\.calibration-classification-badge\s*\{/.test(css), "calibration classification badge rule exists");
   ok(/\.calibration-check-option\s*\{[\s\S]*?min-height:\s*44px/.test(css), "calibration check options keep 44px touch targets");
@@ -4058,6 +4085,10 @@ test("v16 regression: the calibration panel styles keep narrow viewports, touch 
   ok(/@media \(max-width: 780px\)\s*\{[\s\S]*?\.calibration-controls\s*\{[\s\S]*?flex-direction:\s*column/.test(css), "narrow viewports stack calibration controls");
   // Print rules include the calibration badge.
   ok(/@media print\s*\{[\s\S]*?print-calibration-badge/.test(css), "print rules include the calibration badge");
+  // v18: calibration strip rows keep 44px minimum touch height.
+  ok(/\.calibration-strip-row\s*\{[\s\S]*?min-height:\s*44px/.test(css), "calibration strip rows keep 44px minimum height");
+  // v18: topic name labels use a readable font size (not scaled SVG text).
+  ok(/\.calibration-strip-topic-name\s*\{[\s\S]*?font-size:\s*0\.8[05]rem/.test(css), "topic name labels use readable 0.80-0.85rem font size");
 });
 
 test("v16 regression: zero unsafe innerHTML in the calibration strip renderer", function () {
@@ -4078,7 +4109,7 @@ test("v16 regression: zero unsafe innerHTML in the calibration strip renderer", 
   ok(svgElMatch && svgElMatch[0].includes("createElementNS"), "svgEl uses createElementNS");
 });
 
-test("v17 regression: calibration strip bias labels never clip at the right edge", function () {
+test("v18 regression: calibration strip uses readable HTML labels instead of scaled SVG text", function () {
   const appSource = readFileSync(path.join(projectRoot, "src", "app.js"), "utf8");
   const stripMatch = /function renderCalibrationStrip\([\s\S]*?\n  \}/.exec(appSource);
   ok(stripMatch, "renderCalibrationStrip body is extractable");
@@ -4086,35 +4117,313 @@ test("v17 regression: calibration strip bias labels never clip at the right edge
     return;
   }
   const body = stripMatch[0];
-  // Parse the layout constants from the function body.
-  const leftPadMatch = /const leftPad = (\d+);/.exec(body);
-  const rightPadMatch = /const rightPad = (\d+);/.exec(body);
-  const plotWidthMatch = /const plotWidth = (\d+);/.exec(body);
-  ok(leftPadMatch, "leftPad constant is present");
-  ok(rightPadMatch, "rightPad constant is present");
-  ok(plotWidthMatch, "plotWidth constant is present");
-  if (!leftPadMatch || !rightPadMatch || !plotWidthMatch) {
-    return;
+  // v18: topic names and bias labels are HTML elements (createElement + textContent),
+  // never SVG <text> elements that scale down with the viewBox on narrow viewports.
+  ok(body.includes('createElement("span")'), "HTML span elements are created for labels");
+  ok(body.includes("calibration-strip-topic-name"), "topic name uses the HTML label class");
+  ok(body.includes("calibration-strip-bias"), "bias label uses the HTML label class");
+  ok(!/svgEl\("text"/.test(body), "no SVG text elements are created (labels are HTML, not scaled SVG text)");
+  // The diagonal reference line is removed (it has no meaning across categorical rows).
+  ok(!/diagonal/i.test(body), "the meaningless diagonal reference is removed");
+  // The SVG plot uses a compact fixed viewBox for dots only.
+  ok(/plotWidth = 200/.test(body), "SVG plot uses a compact 200-unit viewBox");
+});
+
+// =====================================================================
+// v18 Astra judge fixes: comprehensive regression tests
+// =====================================================================
+
+test("v18 fix 1: simulateMissedDay is pure and never mutates the input workspace", function () {
+  const workspace = engine.normalizeWorkspace(presets.getPreset("study_pod_four"));
+  const before = engine.canonicalJSONStringify(workspace);
+  engine.simulateMissedDay(workspace, 1, "spaced_optimal");
+  engine.simulateMissedDay(workspace, 3, "spaced_optimal");
+  engine.simulateMissedDay(workspace, 0, "cram_last_minute");
+  const after = engine.canonicalJSONStringify(workspace);
+  equal(after, before, "simulateMissedDay never mutates the input workspace (preview isolation)");
+});
+
+test("v18 fix 1: simulateMissedDay reports honest recovered vs lost counts", function () {
+  const workspace = engine.normalizeWorkspace(presets.getPreset("study_pod_four"));
+  for (let day = 0; day <= 3; day += 1) {
+    const preview = engine.simulateMissedDay(workspace, day, "spaced_optimal");
+    if (!preview.ok) {
+      continue;
+    }
+    // recovered + lost must equal missed: no block is silently dropped or double-counted.
+    equal(preview.recoveredMinutes + preview.lostMinutes, preview.missedMinutes,
+      "day " + day + ": recovered + lost = missed minutes");
+    equal(preview.recoveredBlockCount + preview.lostBlockCount, preview.missedBlockCount,
+      "day " + day + ": recovered + lost = missed blocks");
+    ok(preview.recoveredMinutes >= 0, "day " + day + ": recoveredMinutes non-negative");
+    ok(preview.lostMinutes >= 0, "day " + day + ": lostMinutes non-negative");
+    // The message must name the cutoff explicitly.
+    ok(preview.message.includes("day " + day), "day " + day + ": message names the cutoff day");
+    // When blocks are lost, the edge state must not claim full recovery.
+    if (preview.lostMinutes > 0) {
+      ok(preview.edgeState !== "ok" || preview.message.includes("lost"),
+        "day " + day + ": lost minutes are honestly reported");
+    }
   }
-  const leftPad = Number(leftPadMatch[1]);
-  const rightPad = Number(rightPadMatch[1]);
-  const plotWidth = Number(plotWidthMatch[1]);
-  const width = leftPad + plotWidth + rightPad;
-  // The bias label sits at x = leftPad + plotWidth + 6 with text-anchor "start".
-  const biasLabelX = leftPad + plotWidth + 6;
-  // Worst-case label is "-100%" (5 chars) at 9px font-weight 700. A conservative per-char
-  // width of 7px at 9px bold gives 35px, well above any real rendered width.
-  const maxLabelWidth = 5 * 7;
-  const minRightGutter = 18;
-  // The label's right edge plus the minimum gutter must fit inside the viewBox width.
-  ok(biasLabelX + maxLabelWidth + minRightGutter <= width,
-    "widest bias label (-100%) plus " + minRightGutter + "px gutter fits inside viewBox width " + width +
-    " (label right edge at " + (biasLabelX + maxLabelWidth) + ")");
-  // The right pad alone must leave room for the label plus gutter after the 6px gap.
-  ok(rightPad - 6 >= maxLabelWidth + minRightGutter,
-    "rightPad " + rightPad + " minus 6px gap leaves >= " + (maxLabelWidth + minRightGutter) + "px for label plus gutter");
-  // Explicitly confirm the rightPad is at least 54 (6 gap + 35 label + 18 gutter = 59, rounded down for safety).
-  greaterEqual(rightPad, 54, "rightPad is at least 54px so even -100% never clips");
+});
+
+test("v18 fix 1: simulateMissedDay counts all unfinished blocks through the cutoff day", function () {
+  const workspace = engine.normalizeWorkspace(presets.getPreset("study_pod_four"));
+  const before = engine.scheduleWorkspace(workspace, "spaced_optimal");
+  // Count unfinished blocks on days 0..2 (through day 2, not just on day 2).
+  const expectedMissed = before.blocks.filter(function count(block) {
+    return block.day <= 2 && !block.history && !block.done;
+  }).length;
+  const preview = engine.simulateMissedDay(workspace, 2, "spaced_optimal");
+  ok(preview.ok, "simulation succeeds");
+  equal(preview.missedBlockCount, expectedMissed, "missedBlockCount counts all unfinished blocks through the cutoff day");
+});
+
+test("v18 fix 1: app separates check-in Preview from Apply Re-plan", function () {
+  const html = readFileSync(path.join(projectRoot, "index.html"), "utf8");
+  ok(/id="simulate-missed-day-button"/.test(html), "preview button exists");
+  ok(/id="apply-missed-day-button"/.test(html), "apply button exists");
+  ok(/id="undo-missed-day-button"/.test(html), "undo button exists");
+  ok(/Preview Missed Day/.test(html), "preview button is labeled as preview");
+  ok(/Apply Re-plan/.test(html), "apply button is labeled as apply");
+  const appSource = readFileSync(path.join(projectRoot, "src", "app.js"), "utf8");
+  // handleSimulateMissedDay must NOT assign state.workspace (preview only).
+  const simulateMatch = /function handleSimulateMissedDay\([\s\S]*?\n  \}/.exec(appSource);
+  ok(simulateMatch, "handleSimulateMissedDay is extractable");
+  if (simulateMatch) {
+    ok(!/state\.workspace\s*=/.test(simulateMatch[0]), "handleSimulateMissedDay never mutates state.workspace (preview only)");
+  }
+  // handleApplyMissedDay must verify freshness before committing.
+  const applyMatch = /function handleApplyMissedDay\([\s\S]*?\n  \}/.exec(appSource);
+  ok(applyMatch, "handleApplyMissedDay is extractable");
+  if (applyMatch) {
+    ok(/state\.workspace\s*=/.test(applyMatch[0]), "handleApplyMissedDay commits the workspace");
+    ok(/fresh/.test(applyMatch[0]), "handleApplyMissedDay verifies preview freshness");
+  }
+});
+
+test("v18 fix 2: concept-check answer keys are evenly balanced across A/B/C/D", function () {
+  const distribution = [0, 0, 0, 0];
+  let total = 0;
+  Object.keys(engine.CALIBRATION_CHECKS).forEach(function countCourse(courseId) {
+    engine.CALIBRATION_CHECKS[courseId].forEach(function countCheck(check) {
+      distribution[check.answerIndex] += 1;
+      total += 1;
+    });
+  });
+  equal(total, 72, "72 concept-check questions across 24 courses");
+  // Each position must have exactly 18 correct answers (72 / 4 = 18).
+  equal(distribution[0], 18, "18 questions have answer at position A (index 0)");
+  equal(distribution[1], 18, "18 questions have answer at position B (index 1)");
+  equal(distribution[2], 18, "18 questions have answer at position C (index 2)");
+  equal(distribution[3], 18, "18 questions have answer at position D (index 3)");
+  // Choosing B throughout must NOT earn a perfect score on any course.
+  Object.keys(engine.CALIBRATION_CHECKS).forEach(function checkCourse(courseId) {
+    const checks = engine.CALIBRATION_CHECKS[courseId];
+    const allB = checks.map(function alwaysB() { return 1; });
+    const scored = engine.scoreConceptChecks(courseId, allB);
+    ok(scored.verifiedRecall < 1, courseId + ": choosing B throughout does not earn a perfect score");
+  });
+});
+
+test("v18 fix 2: every concept check binds to a valid topicId in its course", function () {
+  const presetIds = ["ap_finals_crunch", "stem_midterms", "student_athlete", "commuter_part_time", "study_pod_four", "sleep_first_recovery"];
+  const courseTopics = {};
+  presetIds.forEach(function collectTopics(presetId) {
+    const ws = presets.getPreset(presetId);
+    ws.courses.forEach(function mapCourse(course) {
+      courseTopics[course.id] = course.topics.map(function topicId(t) { return t.id; });
+    });
+  });
+  Object.keys(engine.CALIBRATION_CHECKS).forEach(function checkCourse(courseId) {
+    const validTopicIds = courseTopics[courseId] || [];
+    engine.CALIBRATION_CHECKS[courseId].forEach(function checkBinding(check, index) {
+      ok(typeof check.topicId === "string" && check.topicId.length > 0,
+        courseId + " Q" + (index + 1) + " has a topicId");
+      ok(validTopicIds.includes(check.topicId),
+        courseId + " Q" + (index + 1) + " topicId " + check.topicId + " exists in the course");
+    });
+  });
+});
+
+test("v18 fix 2: calibration only adjusts tested topics, never untested topics", function () {
+  const workspace = presets.getPreset("study_pod_four");
+  // calc has 3 topics but only calc_limits and calc_integrals have linked checks.
+  const session = engine.buildCalibrationSession(workspace, "calc");
+  ok(session.testedTopicIds.includes("calc_limits"), "calc_limits is tested");
+  ok(session.testedTopicIds.includes("calc_integrals"), "calc_integrals is tested");
+  ok(!session.testedTopicIds.includes("calc_series"), "calc_series is NOT tested");
+  // Score with all-correct answers and extreme confidence values.
+  const responses = {
+    conceptAnswers: [0, 1, 0],
+    topicConfidence: { calc_limits: 0.0, calc_integrals: 1.0, calc_series: 0.0 }
+  };
+  const scored = engine.scoreCalibration(workspace, "calc", responses);
+  const series = scored.topicResults.find(function find(t) { return t.topicId === "calc_series"; });
+  equal(series.tested, false, "calc_series is marked untested");
+  equal(series.stabilityDelta, 0, "calc_series stability delta is exactly zero");
+  equal(series.adjustedStability, series.currentStability, "calc_series stability is unchanged");
+  // The calibrated workspace must preserve calc_series stability bit-for-bit.
+  const simulated = engine.simulateCalibration(workspace, "calc", responses, "spaced_optimal");
+  const originalCourse = workspace.courses.find(function find(c) { return c.id === "calc"; });
+  const calibratedCourse = simulated.calibratedWorkspace.courses.find(function find(c) { return c.id === "calc"; });
+  const originalSeries = originalCourse.topics.find(function find(t) { return t.id === "calc_series"; });
+  const calibratedSeries = calibratedCourse.topics.find(function find(t) { return t.id === "calc_series"; });
+  equal(calibratedSeries.stability, originalSeries.stability, "calc_series stability is bit-for-bit identical after calibration");
+});
+
+test("v18 fix 2: custom exams treat all topics as tested via self-rated fallback", function () {
+  const workspace = presets.getPreset("study_pod_four");
+  const custom = JSON.parse(JSON.stringify(workspace));
+  custom.courses[0].id = "my_custom_course";
+  const normalized = engine.normalizeWorkspace(custom);
+  const session = engine.buildCalibrationSession(normalized, "my_custom_course");
+  equal(session.hasBuiltinChecks, false, "custom course has no built-in checks");
+  // All topics must be marked tested for the self-rated fallback.
+  session.topics.forEach(function checkTested(topic) {
+    equal(topic.tested, true, topic.topicId + " is tested via self-rated fallback");
+  });
+});
+
+test("v18 fix 3: strategy change re-renders heatmap, check-in, and calibration panel", function () {
+  const appSource = readFileSync(path.join(projectRoot, "src", "app.js"), "utf8");
+  const strategyMatch = /onStrategy[\s\S]*?persistState\(\);/.exec(appSource);
+  ok(strategyMatch, "strategy click handler is extractable");
+  if (strategyMatch) {
+    ok(/renderHeatmap\(\)/.test(strategyMatch[0]), "strategy change calls renderHeatmap()");
+    ok(/renderCheckinPanel\(\)/.test(strategyMatch[0]), "strategy change calls renderCheckinPanel()");
+    ok(/renderCalibrationPanel\(\)/.test(strategyMatch[0]), "strategy change calls renderCalibrationPanel()");
+    ok(/calibrationPreview = null/.test(strategyMatch[0]), "strategy change clears calibrationPreview");
+    ok(/checkinPreview = null/.test(strategyMatch[0]), "strategy change clears checkinPreview");
+  }
+});
+
+test("v18 fix 3: calibration preview is invalidated on answer or subject change", function () {
+  const appSource = readFileSync(path.join(projectRoot, "src", "app.js"), "utf8");
+  // Course select change clears the session and preview.
+  const courseChangeMatch = /onCalibrationCourseChange[\s\S]*?\}\);/.exec(appSource);
+  ok(courseChangeMatch, "calibration course change handler is extractable");
+  if (courseChangeMatch) {
+    ok(/calibrationSession = null/.test(courseChangeMatch[0]), "course change clears calibrationSession");
+    ok(/calibrationPreview = null/.test(courseChangeMatch[0]), "course change clears calibrationPreview");
+  }
+  // Form inputs invalidate the preview.
+  ok(/invalidateCalibrationPreview/.test(appSource), "invalidateCalibrationPreview helper exists");
+  const formMatch = /function renderCalibrationForm\([\s\S]*?\n  \}/.exec(appSource);
+  ok(formMatch, "renderCalibrationForm is extractable");
+  if (formMatch) {
+    ok(/invalidateCalibrationPreview/.test(formMatch[0]), "form wires invalidation to inputs");
+    ok(/data-cal-check/.test(formMatch[0]) && /addEventListener\("change"/.test(formMatch[0]), "radio changes invalidate the preview");
+  }
+  // Apply verifies freshness.
+  const applyMatch = /function handleApplyCalibration\([\s\S]*?\n  \}/.exec(appSource);
+  ok(applyMatch, "handleApplyCalibration is extractable");
+  if (applyMatch) {
+    ok(/collectCalibrationResponses/.test(applyMatch[0]), "Apply re-collects live responses");
+    ok(/liveResponsesJSON/.test(applyMatch[0]), "Apply compares live vs saved responses");
+  }
+});
+
+test("v18 fix 4: overload bottleneck never recommends adding workload", function () {
+  // Build a workspace with a deliberately overloaded day.
+  const workspace = engine.normalizeWorkspace(presets.getPreset("study_pod_four"));
+  // Analyze to find whether any preset triggers overload.
+  const presetIds = ["ap_finals_crunch", "stem_midterms", "student_athlete", "commuter_part_time", "study_pod_four", "sleep_first_recovery"];
+  let foundOverload = false;
+  presetIds.forEach(function checkPreset(presetId) {
+    const ws = engine.normalizeWorkspace(presets.getPreset(presetId));
+    const analysis = engine.analyzeBottleneck(ws, "spaced_optimal");
+    if (analysis.hasBottleneck && analysis.reason === "overloaded_day") {
+      foundOverload = true;
+      const recovery = engine.suggestRecovery(ws, "spaced_optimal");
+      // For overload, no attempt may use extend_availability or raise_global_cap.
+      recovery.attempts.forEach(function checkAttempt(attempt) {
+        ok(attempt.kind !== "extend_availability",
+          presetId + ": overload recovery never extends availability (adds workload)");
+        ok(attempt.kind !== "raise_global_cap",
+          presetId + ": overload recovery never raises the global cap (adds workload)");
+      });
+      // If recovery succeeded, the overloaded day's load must not have increased.
+      if (recovery.ok && recovery.recoveredWorkspace) {
+        const beforeSchedule = engine.scheduleWorkspace(ws, "spaced_optimal");
+        const afterSchedule = engine.scheduleWorkspace(recovery.recoveredWorkspace, "spaced_optimal");
+        const day = analysis.day;
+        const beforeLoad = beforeSchedule.metrics.dailyLoads[day] || 0;
+        const afterLoad = afterSchedule.metrics.dailyLoads[day] || 0;
+        ok(afterLoad <= beforeLoad, presetId + ": overloaded day " + day + " load did not increase (" + beforeLoad + " -> " + afterLoad + ")");
+      }
+    }
+  });
+  ok(foundOverload, "at least one preset triggers an overloaded_day bottleneck for this test");
+});
+
+test("v18 fix 4: suggestRecovery source skips capacity-adding tweaks for overload", function () {
+  const engineSource = readFileSync(path.join(projectRoot, "src", "exambridge_engine.js"), "utf8");
+  const recoveryMatch = /function suggestRecovery\([\s\S]*?\n  \}/.exec(engineSource);
+  ok(recoveryMatch, "suggestRecovery is extractable");
+  if (recoveryMatch) {
+    const body = recoveryMatch[0];
+    ok(/isOverload/.test(body), "overload detection flag exists");
+    ok(/!isOverload && entry\.windows/.test(body), "extend_availability is skipped for overload");
+    ok(/!isOverload && workspace\.settings\.maxDailyStudyMinutes/.test(body), "raise_global_cap is skipped for overload");
+    ok(/day === overloadedDay/.test(body), "the flagged overloaded day is skipped");
+    ok(/afterLoad > overloadedDayBeforeLoad/.test(body), "post-check rejects tweaks that deepen overload");
+  }
+});
+
+test("v18 fix 5: calibration strip uses readable HTML labels with proper CSS", function () {
+  const css = readFileSync(path.join(projectRoot, "styles.css"), "utf8");
+  // Topic name labels use readable rem-based font sizes, not scaled SVG text.
+  const nameMatch = /\.calibration-strip-topic-name\s*\{([\s\S]*?)\}/.exec(css);
+  ok(nameMatch, "topic name CSS rule exists");
+  if (nameMatch) {
+    ok(/font-size:\s*0\.8[05]rem/.test(nameMatch[1]), "topic name font-size is 0.80-0.85rem (readable)");
+  }
+  const biasMatch = /\.calibration-strip-bias\s*\{([\s\S]*?)\}/.exec(css);
+  ok(biasMatch, "bias label CSS rule exists");
+  if (biasMatch) {
+    ok(/font-size:\s*0\.8rem/.test(biasMatch[1]), "bias label font-size is 0.8rem (readable)");
+  }
+  // Rows keep 44px minimum touch height.
+  const rowMatch = /\.calibration-strip-row\s*\{([\s\S]*?)\}/.exec(css);
+  ok(rowMatch, "strip row CSS rule exists");
+  if (rowMatch) {
+    ok(/min-height:\s*44px/.test(rowMatch[1]), "strip rows keep 44px minimum height");
+  }
+  // Mobile media query exists for narrow viewports.
+  ok(/@media \(max-width: 560px\)[\s\S]*?calibration-strip-row/.test(css), "mobile media query adjusts strip rows");
+});
+
+test("v18 fix 5: print brief CSS targets one page on Letter and A4", function () {
+  const css = readFileSync(path.join(projectRoot, "styles.css"), "utf8");
+  const printMatch = /@media print\s*\{([\s\S]*?)\n\}/.exec(css);
+  ok(printMatch, "print media query exists");
+  if (printMatch) {
+    const body = printMatch[1];
+    // Page size is auto so both Letter and A4 work.
+    ok(/size:\s*auto/.test(body), "page size is auto (works for Letter and A4)");
+    // Compact font sizes to fit one page.
+    ok(/font-size:\s*7\.8pt/.test(body), "print body font is compact 7.8pt");
+    ok(/font-size:\s*6\.8pt/.test(body), "print table font is compact 6.8pt");
+    ok(/margin:\s*0\.35in/.test(body), "page margin is compact 0.35in");
+  }
+});
+
+test("v18 fix 6: division header is present in README and DEVPOST pack", function () {
+  const readme = readFileSync(path.join(projectRoot, "README.md"), "utf8");
+  const pack = readFileSync(path.join(projectRoot, "DEVPOST_SUBMISSION_PACK.md"), "utf8");
+  ok(readme.includes("Division: Middle & High School (Grades 6-12)"), "README.md states the division");
+  ok(pack.includes("Division: Middle & High School (Grades 6-12)"), "DEVPOST_SUBMISSION_PACK.md states the division");
+  // The division header appears near the top of each file.
+  const readmeLines = readme.split("\n");
+  const packLines = pack.split("\n");
+  ok(readmeLines.slice(0, 5).some(function line(l) { return l.includes("Division:"); }), "README division is near the top");
+  ok(packLines.slice(0, 5).some(function line(l) { return l.includes("Division:"); }), "pack division is near the top");
+});
+
+test("v18 regression: the service worker cache is bumped to v18", function () {
+  const sw = readFileSync(path.join(projectRoot, "sw.js"), "utf8");
+  ok(/CACHE_PREFIX \+ "v18"/.test(sw), "sw.js cache name is exambridge-cache-v18");
 });
 
 after(function printAssertionCount() {

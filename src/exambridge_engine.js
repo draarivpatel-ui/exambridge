@@ -4431,6 +4431,18 @@
       });
     }
 
+    // Overload honesty: when the bottleneck is an overloaded day, never recommend adding
+    // more workload. Capacity-adding tweaks (extend_availability, raise_global_cap) are
+    // skipped entirely, and raise_daily_cap is only tried on days other than the flagged
+    // overloaded day, giving the optimizer room to spread blocks onto slack days. Every
+    // candidate is still verified to keep the flagged day's load at or below its prior
+    // level and to produce a strictly positive recall delta.
+    const isOverload = analysis.reason === "overloaded_day" && analysis.day != null;
+    const overloadedDay = isOverload ? analysis.day : null;
+    const overloadedDayBeforeLoad = isOverload && before.metrics.dailyLoads
+      ? (before.metrics.dailyLoads[overloadedDay] || 0)
+      : null;
+
     if (targetExamDay != null) {
       // Work backwards from the exam: the closest slack day usually helps most.
       for (let day = targetExamDay - 1; day >= 0; day -= 1) {
@@ -4443,9 +4455,16 @@
         }
         const effectiveCap = Math.min(workspace.settings.maxDailyStudyMinutes, entry.maxMinutes);
 
+        // For overload bottlenecks, skip the flagged day entirely: adding capacity there
+        // would deepen the overload rather than relieve it.
+        if (isOverload && day === overloadedDay) {
+          continue;
+        }
+
         // Tweak 1: extend the last availability window by up to one block inside the sleep
         // cutoff, raising the day and global caps too when they would block the new slot.
-        if (entry.windows.length) {
+        // Skipped for overload bottlenecks: extending windows adds workload.
+        if (!isOverload && entry.windows.length) {
           const lastWindow = entry.windows[entry.windows.length - 1];
           const roomHours = cutoffHour - lastWindow.end;
           if (roomHours >= blockHours - EPSILON) {
@@ -4466,10 +4485,14 @@
         }
 
         // Tweak 2: raise the day cap by one block when free windows already have unused room
-        // and the global cap allows it.
+        // and the global cap allows it. For overload bottlenecks this is the only tweak
+        // tried, and only on non-flagged days, so the optimizer can spread blocks onto
+        // slack days without adding workload to the overloaded day.
         if (entry.maxMinutes < workspace.settings.maxDailyStudyMinutes) {
           tryModification("raise_daily_cap", day,
-            "Raised day " + day + " cap by " + blockMinutes + " minutes to use existing free time before the day " + targetExamDay + " exam",
+            isOverload
+              ? "Raised day " + day + " cap by " + blockMinutes + " minutes so the optimizer can spread blocks off overloaded day " + overloadedDay
+              : "Raised day " + day + " cap by " + blockMinutes + " minutes to use existing free time before the day " + targetExamDay + " exam",
             function raiseCap(modified) {
               const modEntry = modified.availability.find(function findEntry(item) { return item.day === day; });
               modEntry.maxMinutes = Math.min(workspace.settings.maxDailyStudyMinutes, modEntry.maxMinutes + blockMinutes);
@@ -4477,7 +4500,8 @@
         }
 
         // Tweak 3: raise the global daily cap by one block so every day can breathe.
-        if (workspace.settings.maxDailyStudyMinutes < 720) {
+        // Skipped for overload bottlenecks: raising the global cap adds workload everywhere.
+        if (!isOverload && workspace.settings.maxDailyStudyMinutes < 720) {
           tryModification("raise_global_cap", day,
             "Raised the daily study cap by " + blockMinutes + " minutes so day " + day + " can fit one more block before the day " + targetExamDay + " exam",
             function raiseGlobal(modified) {
@@ -4504,7 +4528,18 @@
     });
 
     const positive = attempts.filter(function isPositive(attempt) {
-      return attempt.ok && (attempt.deltaExamRecall > EPSILON || attempt.deltaWorstTopic > EPSILON);
+      if (!attempt.ok || (attempt.deltaExamRecall <= EPSILON && attempt.deltaWorstTopic <= EPSILON)) {
+        return false;
+      }
+      // Overload honesty: for an overloaded-day bottleneck, reject any tweak that increases
+      // the flagged day's load. Recovery must spread or reduce load, never deepen overload.
+      if (isOverload && overloadedDayBeforeLoad != null && attempt.after && attempt.after.metrics.dailyLoads) {
+        const afterLoad = attempt.after.metrics.dailyLoads[overloadedDay] || 0;
+        if (afterLoad > overloadedDayBeforeLoad + EPSILON) {
+          return false;
+        }
+      }
+      return true;
     });
     positive.sort(function byBestDelta(a, b) {
       const scoreA = a.deltaExamRecall + a.deltaWorstTopic;
@@ -4515,10 +4550,13 @@
     });
 
     if (!positive.length) {
+      const noRecoveryMessage = isOverload
+        ? "No available tweak relieves the overload on day " + overloadedDay + " without deepening it. Try spreading study blocks across more days, reducing the daily cap, or marking a day off."
+        : "No available tweak improves predicted recall. The bottleneck may need more study time than current constraints allow; try adding free windows or raising the daily cap.";
       return Object.assign({}, base, {
         ok: false,
         reason: "no_positive_recovery",
-        message: "No available tweak improves predicted recall. The bottleneck may need more study time than current constraints allow; try adding free windows or raising the daily cap.",
+        message: noRecoveryMessage,
         attempts: publicAttempts,
         before: beforeMetrics
       });
@@ -4619,23 +4657,30 @@
       };
     }
     const before = scheduleWorkspace(workspace, chosenStrategy);
-    const blocksOnDay = before.blocks.filter(function onDay(block) { return block.day === day && !block.history; });
+    // The re-plan cutoff is explicit: every unfinished block on day 0 through the chosen
+    // day becomes past, not just the blocks on the chosen day itself. Count all of them so
+    // the reported impact matches what replanAfterMissedDay actually does.
+    const blocksThroughDay = before.blocks.filter(function throughDay(block) {
+      return block.day <= day && !block.history;
+    });
+    const unfinishedThroughDay = blocksThroughDay.filter(function notDone(block) { return !block.done; });
+    const blocksOnDay = blocksThroughDay.filter(function onDay(block) { return block.day === day; });
     const unfinishedOnDay = blocksOnDay.filter(function notDone(block) { return !block.done; });
-    if (!blocksOnDay.length) {
+    if (!blocksThroughDay.length) {
       return {
         ok: false,
         edgeState: "no_blocks_that_day",
-        message: "No study blocks are scheduled on day " + day + ". Nothing to miss.",
+        message: "No study blocks are scheduled on or before day " + day + ". Nothing to miss.",
         day,
         strategy: chosenStrategy,
         before: shockPlanSummary(before)
       };
     }
-    if (!unfinishedOnDay.length) {
+    if (!unfinishedThroughDay.length) {
       return {
         ok: false,
         edgeState: "already_caught_up",
-        message: "Every block on day " + day + " is already marked done. Nothing to re-schedule.",
+        message: "Every block on or before day " + day + " is already marked done. Nothing to re-schedule.",
         day,
         strategy: chosenStrategy,
         before: shockPlanSummary(before)
@@ -4657,12 +4702,40 @@
     const after = scheduleWorkspace(missedWorkspace, chosenStrategy);
     const beforeSummary = shockPlanSummary(before);
     const afterSummary = shockPlanSummary(after);
+    const missedMinutes = unfinishedThroughDay.reduce(function sumMinutes(sum, block) { return sum + block.minutes; }, 0);
+    // Honest recovery accounting: the re-plan drops every unfinished block through the
+    // cutoff day. Some of that work may be rescheduled on later days; the rest is lost.
+    // Compare the after plan's future (non-history) minutes against the before plan's
+    // future minutes to compute what was actually recovered versus lost. Never infer
+    // recovery from a nonempty history.
+    const beforeFutureMinutes = before.blocks.reduce(function sumFuture(sum, block) {
+      return block.day > day && !block.history ? sum + block.minutes : sum;
+    }, 0);
+    const afterFutureMinutes = after.blocks.reduce(function sumFuture(sum, block) {
+      return block.day > day && !block.history ? sum + block.minutes : sum;
+    }, 0);
+    const beforeFutureBlocks = before.blocks.filter(function futureBlock(block) {
+      return block.day > day && !block.history;
+    }).length;
+    const afterFutureBlocks = after.blocks.filter(function futureBlock(block) {
+      return block.day > day && !block.history;
+    }).length;
+    // Minutes of missed work that reappeared as additional future study time.
+    const recoveredMinutes = Math.max(0, afterFutureMinutes - beforeFutureMinutes);
+    const lostMinutes = Math.max(0, missedMinutes - recoveredMinutes);
+    const recoveredBlocks = Math.max(0, afterFutureBlocks - beforeFutureBlocks);
+    const lostBlocks = Math.max(0, unfinishedThroughDay.length - recoveredBlocks);
     const remainingCapacity = afterSummary.totalMinutes;
     let edgeState = "ok";
-    let message = "Re-planned from day " + (day + 1) + ": " + unfinishedOnDay.length + " unfinished block" + (unfinishedOnDay.length === 1 ? "" : "s") + " from day " + day + " moved into the days still ahead.";
+    let message;
     if (remainingCapacity === 0 && beforeSummary.totalMinutes > 0) {
       edgeState = "zero_remaining_capacity";
-      message = "No study capacity remains after day " + day + ". The missed blocks cannot be recovered inside this plan.";
+      message = "No study capacity remains after day " + day + ". The " + unfinishedThroughDay.length + " unfinished block" + (unfinishedThroughDay.length === 1 ? "" : "s") + " through day " + day + " (" + missedMinutes + " min) cannot be recovered inside this plan.";
+    } else if (lostMinutes > 0) {
+      edgeState = "partial_recovery";
+      message = "Re-planned from day " + (day + 1) + ": " + unfinishedThroughDay.length + " unfinished block" + (unfinishedThroughDay.length === 1 ? "" : "s") + " through day " + day + " (" + missedMinutes + " min) left the plan. " + recoveredMinutes + " min was rescheduled onto later days; " + lostMinutes + " min was lost.";
+    } else {
+      message = "Re-planned from day " + (day + 1) + ": " + unfinishedThroughDay.length + " unfinished block" + (unfinishedThroughDay.length === 1 ? "" : "s") + " through day " + day + " (" + missedMinutes + " min) was fully rescheduled onto later days.";
     }
     return {
       ok: true,
@@ -4670,8 +4743,12 @@
       message,
       day,
       strategy: chosenStrategy,
-      missedBlockCount: unfinishedOnDay.length,
-      missedMinutes: unfinishedOnDay.reduce(function sumMinutes(sum, block) { return sum + block.minutes; }, 0),
+      missedBlockCount: unfinishedThroughDay.length,
+      missedMinutes,
+      recoveredMinutes,
+      lostMinutes,
+      recoveredBlockCount: recoveredBlocks,
+      lostBlockCount: lostBlocks,
       preMissedWorkspace: workspace,
       missedWorkspace,
       before: beforeSummary,
@@ -4785,140 +4862,142 @@
 
   // Built-in deterministic concept checks for default preset courses, keyed by course id.
   // Each course has exactly three checks. Every check carries a prompt, four options, the
-  // correct answer index, and a difficulty weight. Verified recall is the weighted fraction
-  // of correct answers, so the score is fully determined by the student's answers.
-  function calCheck(prompt, options, answerIndex, weight) {
-    return Object.freeze({ prompt, options: Object.freeze(options), answerIndex, weight });
+  // correct answer index, a difficulty weight, and the topicId it tests. Verified recall is
+  // the weighted fraction of correct answers, so the score is fully determined by the
+  // student's answers. Only topics with at least one linked check are adjusted by calibration.
+  function calCheck(prompt, options, answerIndex, weight, topicId) {
+    return Object.freeze({ prompt, options: Object.freeze(options), answerIndex, weight, topicId: topicId || null });
   }
 
   const CALIBRATION_CHECKS = Object.freeze({
     // study_pod_four (default preset)
     calc: Object.freeze([
-      calCheck("What is the derivative of x^2 with respect to x?", ["x", "2x", "x^2", "2"], 1, 1),
-      calCheck("What is the integral of 2x dx?", ["x^2 + C", "2x^2 + C", "x + C", "2 + C"], 0, 2),
-      calCheck("A function is continuous at a point when...", ["the limit exists and equals the function value", "the derivative equals zero", "the function is increasing", "the second derivative exists"], 0, 2)
+      calCheck("What is the derivative of x^2 with respect to x?", ["2x", "x", "x^2", "2"], 0, 1, "calc_limits"),
+      calCheck("What is the integral of 2x dx?", ["2x^2 + C", "x^2 + C", "x + C", "2 + C"], 1, 2, "calc_integrals"),
+      calCheck("A function is continuous at a point when...", ["the limit exists and equals the function value", "the derivative equals zero", "the function is increasing", "the second derivative exists"], 0, 2, "calc_limits")
     ]),
     bio: Object.freeze([
-      calCheck("Which organelle is the primary site of ATP production?", ["Nucleus", "Mitochondrion", "Ribosome", "Golgi apparatus"], 1, 1),
-      calCheck("In DNA, adenine always pairs with...", ["Guanine", "Cytosine", "Thymine", "Uracil"], 2, 2),
-      calCheck("Natural selection acts directly on...", ["Individual phenotypes", "Individual genotypes", "Whole populations", "Species"], 0, 2)
+      calCheck("Which organelle is the primary site of ATP production?", ["Nucleus", "Mitochondrion", "Ribosome", "Golgi apparatus"], 1, 1, "bio_cells"),
+      calCheck("In DNA, adenine always pairs with...", ["Guanine", "Cytosine", "Thymine", "Uracil"], 2, 2, "bio_genetics"),
+      calCheck("Natural selection acts directly on...", ["Individual phenotypes", "Individual genotypes", "Whole populations", "Species"], 0, 2, "bio_systems")
     ]),
     history: Object.freeze([
-      calCheck("A primary source is...", ["A textbook summary", "A firsthand account from the time period", "A modern documentary", "An encyclopedia entry"], 1, 1),
-      calCheck("Which event is widely credited with triggering World War I?", ["The Treaty of Versailles", "The assassination of Archduke Franz Ferdinand", "The Russian Revolution", "The invasion of Poland"], 1, 2),
-      calCheck("Comparing two historical eras requires...", ["Ignoring context", "Identifying continuities and changes", "Memorizing dates only", "Focusing on one country"], 1, 2)
+      calCheck("A primary source is...", ["A firsthand account from the time period", "A textbook summary", "A modern documentary", "An encyclopedia entry"], 0, 1, "hist_sources"),
+      calCheck("Which event is widely credited with triggering World War I?", ["The Treaty of Versailles", "The assassination of Archduke Franz Ferdinand", "The Russian Revolution", "The invasion of Poland"], 1, 2, "hist_eras"),
+      calCheck("Comparing two historical eras requires...", ["Ignoring context", "Memorizing dates only", "Identifying continuities and changes", "Focusing on one country"], 2, 2, "hist_eras")
     ]),
     cs: Object.freeze([
-      calCheck("What is the time complexity of binary search on a sorted array?", ["O(n)", "O(log n)", "O(n log n)", "O(1)"], 1, 1),
-      calCheck("A recursive function must have...", ["A loop", "A base case", "A global variable", "A return type of void"], 1, 2),
-      calCheck("A stack follows which ordering principle?", ["First in, first out", "Last in, first out", "Random access", "Priority order"], 1, 2)
+      calCheck("What is the time complexity of binary search on a sorted array?", ["O(log n)", "O(n)", "O(n log n)", "O(1)"], 0, 1, "cs_complexity"),
+      calCheck("A recursive function must have...", ["A loop", "A base case", "A global variable", "A return type of void"], 1, 2, "cs_recursion"),
+      calCheck("A stack follows which ordering principle?", ["First in, first out", "Random access", "Last in, first out", "Priority order"], 2, 2, "cs_data")
     ]),
     // ap_finals_crunch
     ap_calc: Object.freeze([
-      calCheck("L'Hopital's Rule applies when a limit has the form...", ["0/0 or infinity/infinity", "1/0", "0 times infinity always", "Any fraction"], 0, 1),
-      calCheck("The series sum of 1/n^2 from n=1 to infinity...", ["Diverges", "Converges", "Oscillates", "Is undefined"], 1, 2),
-      calCheck("In related rates problems, you differentiate with respect to...", ["x only", "Time", "The radius only", "Area only"], 1, 2)
+      calCheck("L'Hopital's Rule applies when a limit has the form...", ["0/0 or infinity/infinity", "1/0", "0 times infinity always", "Any fraction"], 0, 1, "applications"),
+      calCheck("The series sum of 1/n^2 from n=1 to infinity...", ["Diverges", "Converges", "Oscillates", "Is undefined"], 1, 2, "series"),
+      calCheck("In related rates problems, you differentiate with respect to...", ["x only", "The radius only", "Area only", "Time"], 3, 2, "applications")
     ]),
     ap_bio: Object.freeze([
-      calCheck("Enzymes speed up reactions by...", ["Raising activation energy", "Lowering activation energy", "Changing the products", "Being consumed"], 1, 1),
-      calCheck("The light-dependent reactions of photosynthesis occur in the...", ["Stroma", "Thylakoid membrane", "Cytoplasm", "Mitochondria"], 1, 2),
-      calCheck("Hardy-Weinberg equilibrium requires...", ["Small population size", "No mutation, migration, or selection", "Assortative mating", "High mutation rate"], 1, 2)
+      calCheck("Enzymes speed up reactions by...", ["Raising activation energy", "Changing the products", "Lowering activation energy", "Being consumed"], 2, 1, "cellular"),
+      calCheck("The light-dependent reactions of photosynthesis occur in the...", ["Thylakoid membrane", "Stroma", "Cytoplasm", "Mitochondria"], 0, 2, "cellular"),
+      calCheck("Hardy-Weinberg equilibrium requires...", ["No mutation, migration, or selection", "Small population size", "Assortative mating", "High mutation rate"], 0, 2, "genetics")
     ]),
     ap_us_history: Object.freeze([
-      calCheck("The Louisiana Purchase (1803) doubled the size of...", ["Spain", "The United States", "France", "Mexico"], 1, 1),
-      calCheck("Which amendment abolished slavery in the United States?", ["13th", "14th", "15th", "19th"], 0, 2),
-      calCheck("The New Deal was a response to...", ["World War I", "The Great Depression", "The Cold War", "The Oil Crisis"], 1, 2)
+      calCheck("The Louisiana Purchase (1803) doubled the size of...", ["Spain", "France", "Mexico", "The United States"], 3, 1, "periods"),
+      calCheck("Which amendment abolished slavery in the United States?", ["14th", "13th", "15th", "19th"], 1, 2, "periods"),
+      calCheck("The New Deal was a response to...", ["World War I", "The Cold War", "The Oil Crisis", "The Great Depression"], 3, 2, "periods")
     ]),
     ap_lang: Object.freeze([
-      calCheck("The rhetorical triangle consists of...", ["Ethos, pathos, logos", "Past, present, future", "Intro, body, conclusion", "Fact, opinion, bias"], 0, 1),
-      calCheck("A straw man fallacy involves...", ["Attacking the person", "Misrepresenting the opponent's argument", "Using emotional appeals", "Citing false authorities"], 1, 2),
-      calCheck("A synthesis essay requires you to...", ["Write only from personal experience", "Combine multiple sources into an argument", "Summarize one source", "Avoid all citations"], 1, 2)
+      calCheck("The rhetorical triangle consists of...", ["Past, present, future", "Ethos, pathos, logos", "Intro, body, conclusion", "Fact, opinion, bias"], 1, 1, "rhetoric"),
+      calCheck("A straw man fallacy involves...", ["Attacking the person", "Misrepresenting the opponent's argument", "Using emotional appeals", "Citing false authorities"], 1, 2, "argument"),
+      calCheck("A synthesis essay requires you to...", ["Write only from personal experience", "Summarize one source", "Avoid all citations", "Combine multiple sources into an argument"], 3, 2, "synthesis")
     ]),
     ap_chem: Object.freeze([
-      calCheck("A solution with pH 3 is...", ["Basic", "Neutral", "Acidic", "Buffered"], 2, 1),
-      calCheck("Le Chatelier's Principle predicts that a system at equilibrium...", ["Never changes", "Shifts to counteract a disturbance", "Always shifts right", "Stops reacting"], 1, 2),
-      calCheck("The oxidation state of oxygen in H2O is...", ["+1", "-2", "0", "+2"], 1, 2)
+      calCheck("A solution with pH 3 is...", ["Basic", "Neutral", "Buffered", "Acidic"], 3, 1, "acids"),
+      calCheck("Le Chatelier's Principle predicts that a system at equilibrium...", ["Never changes", "Always shifts right", "Stops reacting", "Shifts to counteract a disturbance"], 3, 2, "equilibrium"),
+      calCheck("The oxidation state of oxygen in H2O is...", ["+1", "0", "-2", "+2"], 2, 2, "thermo")
     ]),
     // stem_midterms
     calc3: Object.freeze([
-      calCheck("A partial derivative measures change with respect to...", ["All variables at once", "One variable while holding others constant", "Time only", "Area only"], 1, 1),
-      calCheck("A double integral over a region computes...", ["Arc length", "Volume under a surface", "Curve direction", "A single point"], 1, 2),
-      calCheck("The gradient of a scalar field points in the direction of...", ["Steepest decrease", "Steepest increase", "No change", "The origin"], 1, 2)
+      calCheck("A partial derivative measures change with respect to...", ["All variables at once", "Time only", "Area only", "One variable while holding others constant"], 3, 1, "partial"),
+      calCheck("A double integral over a region computes...", ["Volume under a surface", "Arc length", "Curve direction", "A single point"], 0, 2, "multiple"),
+      calCheck("The gradient of a scalar field points in the direction of...", ["Steepest decrease", "Steepest increase", "No change", "The origin"], 1, 2, "vector")
     ]),
     ochem: Object.freeze([
-      calCheck("An SN2 reaction proceeds in...", ["Two steps with a carbocation", "One concerted step", "Three steps", "No steps"], 1, 1),
-      calCheck("IR spectroscopy identifies...", ["Molecular weight", "Functional groups", "Exact mass", "Optical rotation"], 1, 2),
-      calCheck("A stereocenter (chiral center) is a carbon with...", ["Two identical groups", "Four different groups", "A double bond", "No hydrogens"], 1, 2)
+      calCheck("An SN2 reaction proceeds in...", ["Two steps with a carbocation", "Three steps", "One concerted step", "No steps"], 2, 1, "mechanisms"),
+      calCheck("IR spectroscopy identifies...", ["Molecular weight", "Functional groups", "Exact mass", "Optical rotation"], 1, 2, "spectroscopy"),
+      calCheck("A stereocenter (chiral center) is a carbon with...", ["Two identical groups", "Four different groups", "A double bond", "No hydrogens"], 1, 2, "stereochem")
     ]),
     data_structures: Object.freeze([
-      calCheck("In-order traversal of a binary search tree visits nodes in...", ["Random order", "Sorted order", "Reverse sorted order", "Level order"], 1, 1),
-      calCheck("A hash table resolves collisions using...", ["Sorting", "Chaining or open addressing", "Recursion", "Binary search"], 1, 2),
-      calCheck("In a max-heap, every parent node is...", ["Smaller than its children", "Larger than or equal to its children", "Equal to its children", "A leaf"], 1, 2)
+      calCheck("In-order traversal of a binary search tree visits nodes in...", ["Random order", "Sorted order", "Reverse sorted order", "Level order"], 1, 1, "trees"),
+      calCheck("A hash table resolves collisions using...", ["Sorting", "Recursion", "Binary search", "Chaining or open addressing"], 3, 2, "hashing"),
+      calCheck("In a max-heap, every parent node is...", ["Larger than or equal to its children", "Smaller than its children", "Equal to its children", "A leaf"], 0, 2, "heaps")
     ]),
     physics: Object.freeze([
-      calCheck("Newton's second law states F equals...", ["mv", "ma", "m/a", "m + a"], 1, 1),
-      calCheck("Ohm's law relates voltage, current, and...", ["Power", "Resistance", "Charge", "Capacitance"], 1, 2),
-      calCheck("In an isolated system, total energy is...", ["Always increasing", "Conserved", "Always decreasing", "Zero"], 1, 2)
+      calCheck("Newton's second law states F equals...", ["mv", "ma", "m/a", "m + a"], 1, 1, "fields"),
+      calCheck("Ohm's law relates voltage, current, and...", ["Resistance", "Power", "Charge", "Capacitance"], 0, 2, "circuits"),
+      calCheck("In an isolated system, total energy is...", ["Always increasing", "Conserved", "Always decreasing", "Zero"], 1, 2, "fields")
     ]),
     // student_athlete
     stats: Object.freeze([
-      calCheck("A p-value represents the probability of...", ["The null hypothesis being true", "Observing data this extreme if the null is true", "The alternative being true", "Making a Type II error"], 1, 1),
-      calCheck("Correlation between two variables proves...", ["Causation", "Association, not causation", "Nothing", "Exact prediction"], 1, 2),
-      calCheck("Standard deviation measures...", ["Central tendency", "Spread of data around the mean", "Sample size", "Skewness only"], 1, 2)
+      calCheck("A p-value represents the probability of...", ["The null hypothesis being true", "The alternative being true", "Making a Type II error", "Observing data this extreme if the null is true"], 3, 1, "inference"),
+      calCheck("Correlation between two variables proves...", ["Association, not causation", "Causation", "Nothing", "Exact prediction"], 0, 2, "inference"),
+      calCheck("Standard deviation measures...", ["Central tendency", "Sample size", "Skewness only", "Spread of data around the mean"], 3, 2, "inference")
     ]),
     spanish: Object.freeze([
-      calCheck("The subjunctive mood often expresses...", ["Certainty", "Doubt, desire, or hypothesis", "Past completed actions", "Commands only"], 1, 1),
-      calCheck("'Ser' versus 'estar' distinguishes...", ["Singular from plural", "Permanent from temporary states", "Formal from informal", "Male from female"], 1, 2),
-      calCheck("A direct object pronoun replaces...", ["The verb", "The direct object noun", "The subject", "An adjective"], 1, 2)
+      calCheck("The subjunctive mood often expresses...", ["Certainty", "Doubt, desire, or hypothesis", "Past completed actions", "Commands only"], 1, 1, "grammar"),
+      calCheck("'Ser' versus 'estar' distinguishes...", ["Singular from plural", "Formal from informal", "Permanent from temporary states", "Male from female"], 2, 2, "grammar"),
+      calCheck("A direct object pronoun replaces...", ["The verb", "The subject", "An adjective", "The direct object noun"], 3, 2, "grammar")
     ]),
     econ: Object.freeze([
-      calCheck("When demand rises and supply is unchanged, equilibrium price...", ["Falls", "Rises", "Stays the same", "Becomes zero"], 1, 1),
-      calCheck("Opportunity cost is...", ["Money spent", "The value of the next best alternative forgone", "Total revenue", "Fixed cost"], 1, 2),
-      calCheck("Price elasticity of demand measures...", ["Supplier profit", "Responsiveness of quantity demanded to price changes", "Government revenue", "Production cost"], 1, 2)
+      calCheck("When demand rises and supply is unchanged, equilibrium price...", ["Falls", "Stays the same", "Rises", "Becomes zero"], 2, 1, "markets"),
+      calCheck("Opportunity cost is...", ["Money spent", "Total revenue", "The value of the next best alternative forgone", "Fixed cost"], 2, 2, "elasticity"),
+      calCheck("Price elasticity of demand measures...", ["Supplier profit", "Government revenue", "Production cost", "Responsiveness of quantity demanded to price changes"], 3, 2, "elasticity")
     ]),
     health: Object.freeze([
-      calCheck("The immediate energy system for a 100m sprint is...", ["Oxidative phosphorylation", "ATP-PC (phosphagen) system", "Glycolysis only", "Fat oxidation"], 1, 1),
-      calCheck("Type I muscle fibers are...", ["Fast-twitch and fatigable", "Slow-twitch and fatigue-resistant", "Only in cardiac muscle", "Non-contractile"], 1, 2),
-      calCheck("VO2 max measures...", ["Lung volume", "Maximal oxygen uptake during exercise", "Heart rate", "Blood pressure"], 1, 2)
+      calCheck("The immediate energy system for a 100m sprint is...", ["ATP-PC (phosphagen) system", "Oxidative phosphorylation", "Glycolysis only", "Fat oxidation"], 0, 1, "physiology"),
+      calCheck("Type I muscle fibers are...", ["Fast-twitch and fatigable", "Only in cardiac muscle", "Non-contractile", "Slow-twitch and fatigue-resistant"], 3, 2, "physiology"),
+      calCheck("VO2 max measures...", ["Lung volume", "Heart rate", "Blood pressure", "Maximal oxygen uptake during exercise"], 3, 2, "physiology")
     ]),
     // commuter_part_time
     accounting: Object.freeze([
-      calCheck("Double-entry bookkeeping means every transaction affects...", ["One account", "At least two accounts", "Only assets", "Only liabilities"], 1, 1),
-      calCheck("Accrual accounting records revenue when...", ["Cash is received", "It is earned", "The fiscal year ends", "The invoice is printed"], 1, 2),
-      calCheck("The fundamental accounting equation is...", ["Assets = Liabilities + Equity", "Assets = Liabilities - Equity", "Revenue = Expenses", "Cash = Profit"], 0, 2)
+      calCheck("Double-entry bookkeeping means every transaction affects...", ["One account", "At least two accounts", "Only assets", "Only liabilities"], 1, 1, "ledgers"),
+      calCheck("Accrual accounting records revenue when...", ["Cash is received", "The fiscal year ends", "It is earned", "The invoice is printed"], 2, 2, "statements"),
+      calCheck("The fundamental accounting equation is...", ["Assets = Liabilities - Equity", "Revenue = Expenses", "Assets = Liabilities + Equity", "Cash = Profit"], 2, 2, "statements")
     ]),
     psych: Object.freeze([
-      calCheck("Classical conditioning pairs a neutral stimulus with...", ["A punishment", "An unconditioned stimulus", "A reward only", "Nothing"], 1, 1),
-      calCheck("Short-term (working) memory capacity is roughly...", ["Unlimited", "7 plus or minus 2 items", "1 item", "1000 items"], 1, 2),
-      calCheck("Cognitive dissonance is the discomfort from...", ["Too much sleep", "Holding conflicting beliefs or actions", "Loud noises", "Physical pain"], 1, 2)
+      calCheck("Classical conditioning pairs a neutral stimulus with...", ["A punishment", "A reward only", "An unconditioned stimulus", "Nothing"], 2, 1, "memory"),
+      calCheck("Short-term (working) memory capacity is roughly...", ["7 plus or minus 2 items", "Unlimited", "1 item", "1000 items"], 0, 2, "memory"),
+      calCheck("Cognitive dissonance is the discomfort from...", ["Too much sleep", "Loud noises", "Physical pain", "Holding conflicting beliefs or actions"], 3, 2, "memory")
     ]),
     algebra: Object.freeze([
-      calCheck("The determinant of a 2x2 matrix [[a,b],[c,d]] is...", ["a+b+c+d", "ad - bc", "ac - bd", "a*d + b*c"], 1, 1),
-      calCheck("A vector space must be closed under...", ["Only addition", "Addition and scalar multiplication", "Only multiplication", "Division"], 1, 2),
-      calCheck("Linearly independent vectors means...", ["All are zero", "No vector is a linear combination of the others", "They are all parallel", "They span only a line"], 1, 2)
+      calCheck("The determinant of a 2x2 matrix [[a,b],[c,d]] is...", ["a+b+c+d", "ad - bc", "ac - bd", "a*d + b*c"], 1, 1, "eigen"),
+      calCheck("A vector space must be closed under...", ["Only addition", "Only multiplication", "Addition and scalar multiplication", "Division"], 2, 2, "spaces"),
+      calCheck("Linearly independent vectors means...", ["All are zero", "They are all parallel", "No vector is a linear combination of the others", "They span only a line"], 2, 2, "spaces")
     ]),
     writing: Object.freeze([
-      calCheck("A thesis statement should be...", ["A question", "A clear, arguable claim", "A quotation", "A summary of the conclusion"], 1, 1),
-      calCheck("Active voice means...", ["The subject performs the action", "The object performs the action", "There is no verb", "The sentence is passive"], 0, 2),
-      calCheck("In-text citations typically include...", ["Only the title", "Author and year or page number", "The URL only", "No information"], 1, 2)
+      calCheck("A thesis statement should be...", ["A question", "A quotation", "A summary of the conclusion", "A clear, arguable claim"], 3, 1, "reports"),
+      calCheck("Active voice means...", ["The subject performs the action", "The object performs the action", "There is no verb", "The sentence is passive"], 0, 2, "editing"),
+      calCheck("In-text citations typically include...", ["Author and year or page number", "Only the title", "The URL only", "No information"], 0, 2, "reports")
     ]),
     // sleep_first_recovery
     physics2: Object.freeze([
-      calCheck("Faraday's law relates a changing magnetic flux to...", ["Induced EMF", "Resistance", "Charge", "Mass"], 0, 1),
-      calCheck("Capacitance is measured in...", ["Henries", "Farads", "Teslas", "Ohms"], 1, 2),
-      calCheck("The Lorentz force on a moving charge in a magnetic field is...", ["Always zero", "Perpendicular to both velocity and field", "Parallel to velocity", "Independent of charge"], 1, 2)
+      calCheck("Faraday's law relates a changing magnetic flux to...", ["Induced EMF", "Resistance", "Charge", "Mass"], 0, 1, "magnetism"),
+      calCheck("Capacitance is measured in...", ["Farads", "Henries", "Teslas", "Ohms"], 0, 2, "circuits"),
+      calCheck("The Lorentz force on a moving charge in a magnetic field is...", ["Always zero", "Perpendicular to both velocity and field", "Parallel to velocity", "Independent of charge"], 1, 2, "magnetism")
     ]),
     literature: Object.freeze([
-      calCheck("Iambic pentameter has...", ["Five stressed syllables", "Ten syllables in five iambic feet", "No rhythm", "Exactly eight lines"], 1, 1),
-      calCheck("An unreliable narrator is one who...", ["Never speaks", "Cannot be fully trusted to tell the truth", "Is always the hero", "Only appears in poetry"], 1, 2),
-      calCheck("Symbolism in literature uses objects or events to represent...", ["Only themselves", "Deeper abstract ideas", "The author's biography", "Historical dates"], 1, 2)
+      calCheck("Iambic pentameter has...", ["Five stressed syllables", "No rhythm", "Exactly eight lines", "Ten syllables in five iambic feet"], 3, 1, "poetry"),
+      calCheck("An unreliable narrator is one who...", ["Never speaks", "Is always the hero", "Cannot be fully trusted to tell the truth", "Only appears in poetry"], 2, 2, "tragedy"),
+      calCheck("Symbolism in literature uses objects or events to represent...", ["Only themselves", "The author's biography", "Deeper abstract ideas", "Historical dates"], 2, 2, "poetry")
     ]),
     government: Object.freeze([
-      calCheck("Checks and balances ensure that...", ["One branch holds all power", "Each branch can limit the others", "The president controls courts", "States override federal law"], 1, 1),
-      calCheck("Judicial review is the power to...", ["Write legislation", "Declare laws unconstitutional", "Veto bills", "Command the military"], 1, 2),
-      calCheck("Federalism divides power between...", ["Two presidents", "National and state governments", "Courts and Congress only", "Political parties"], 1, 2)
-    ])
+      calCheck("Checks and balances ensure that...", ["One branch holds all power", "The president controls courts", "States override federal law", "Each branch can limit the others"], 3, 1, "constitution"),
+      calCheck("Judicial review is the power to...", ["Write legislation", "Veto bills", "Declare laws unconstitutional", "Command the military"], 2, 2, "courts"),
+      calCheck("Federalism divides power between...", ["Two presidents", "Courts and Congress only", "National and state governments", "Political parties"], 2, 2, "constitution")
+    ]),
   });
+
 
   function calibrationClassificationForBias(bias) {
     if (bias > CALIBRATION_BIAS_THRESHOLD) {
@@ -5011,17 +5090,25 @@
       throw new RangeError("unknown course id " + courseId);
     }
     const checks = CALIBRATION_CHECKS[course.id] || null;
+    // For built-in checks, only topics with a linked question are tested. For custom exams
+    // (no built-in checks), the self-rated quiz score applies course-wide, so every topic
+    // counts as tested.
+    const testedTopicIds = checks
+      ? Array.from(new Set(checks.map(function linkTopic(check) { return check.topicId; }).filter(Boolean)))
+      : course.topics.map(function allTested(topic) { return topic.id; });
     return {
       courseId: course.id,
       courseName: course.name,
       examDay: course.examDay,
       hasBuiltinChecks: Boolean(checks),
+      testedTopicIds,
       checks: checks ? checks.map(function publicCheck(check, index) {
         return {
           index,
           prompt: check.prompt,
           options: check.options.slice(),
-          weight: check.weight
+          weight: check.weight,
+          topicId: check.topicId || null
         };
       }) : [],
       topics: course.topics.map(function sessionTopic(topic) {
@@ -5030,7 +5117,8 @@
           topicName: topic.name,
           difficulty: topic.difficulty,
           currentStability: topic.stability,
-          weight: topic.weight
+          weight: topic.weight,
+          tested: testedTopicIds.includes(topic.id)
         };
       })
     };
@@ -5059,13 +5147,32 @@
       if (correct) {
         earned += check.weight;
       }
-      return { index, correct, weight: check.weight, answerIndex: check.answerIndex };
+      return { index, correct, weight: check.weight, answerIndex: check.answerIndex, topicId: check.topicId || null };
+    });
+    // Per-topic verified recall: for each tested topic, the weighted fraction of correct
+    // answers on checks linked to that topic. Untested topics have no entry here.
+    const topicScores = new Map();
+    detail.forEach(function accumulateTopic(item) {
+      if (!item.topicId) {
+        return;
+      }
+      const entry = topicScores.get(item.topicId) || { earned: 0, total: 0 };
+      entry.total += item.weight;
+      if (item.correct) {
+        entry.earned += item.weight;
+      }
+      topicScores.set(item.topicId, entry);
+    });
+    const perTopicRecall = {};
+    topicScores.forEach(function finalizeTopic(entry, topicId) {
+      perTopicRecall[topicId] = entry.total > 0 ? round(entry.earned / entry.total, 6) : 0;
     });
     return {
       verifiedRecall: total > 0 ? round(earned / total, 6) : 0,
       correctCount: detail.filter(function isCorrect(item) { return item.correct; }).length,
       checkCount: checks.length,
-      detail
+      detail,
+      perTopicRecall
     };
   }
 
@@ -5080,11 +5187,13 @@
     let verifiedRecall;
     let verifiedSource;
     let conceptDetail = null;
+    let perTopicRecall = null;
     if (session.hasBuiltinChecks) {
       const scored = scoreConceptChecks(session.courseId, responses.conceptAnswers);
       verifiedRecall = scored.verifiedRecall;
       verifiedSource = "builtin_concept_checks";
       conceptDetail = scored.detail;
+      perTopicRecall = scored.perTopicRecall;
     } else {
       const quiz = responses.selfQuizScore;
       if (!finiteNumber(quiz) || quiz < 0 || quiz > 1) {
@@ -5092,6 +5201,11 @@
       }
       verifiedRecall = round(quiz, 6);
       verifiedSource = "self_rated_quiz";
+      // Custom exams apply the self-rated score to every topic (no per-topic binding).
+      perTopicRecall = {};
+      session.topics.forEach(function mapAllTopics(topic) {
+        perTopicRecall[topic.topicId] = round(quiz, 6);
+      });
     }
     const confidence = responses.topicConfidence;
     if (!isPlainObject(confidence)) {
@@ -5104,7 +5218,7 @@
       }
       return { topicId: topic.topicId, confidence: round(value, 6) };
     });
-    return { verifiedRecall, verifiedSource, conceptDetail, topicConfidence };
+    return { verifiedRecall, verifiedSource, conceptDetail, perTopicRecall, topicConfidence };
   }
 
   // Scores a full calibration session: per-topic calibration bias, classification, and the
@@ -5116,13 +5230,39 @@
     const course = workspace.courses.find(function findCourse(item) { return item.id === courseId; });
     const topicResults = session.topics.map(function scoreTopic(topic, index) {
       const confidenceEntry = normalized.topicConfidence[index];
-      const biasResult = computeCalibrationBias(confidenceEntry.confidence, normalized.verifiedRecall);
+      // Scoped calibration: only topics with at least one linked concept check are adjusted.
+      // Untested topics keep their exact current stability (zero delta, "calibrated").
+      if (!topic.tested) {
+        return {
+          topicId: topic.topicId,
+          topicName: topic.topicName,
+          difficulty: topic.difficulty,
+          weight: topic.weight,
+          tested: false,
+          selfConfidence: confidenceEntry.confidence,
+          verifiedRecall: null,
+          bias: 0,
+          classification: "calibrated",
+          currentStability: round(topic.currentStability, 6),
+          adjustedStability: round(topic.currentStability, 6),
+          stabilityShift: 0,
+          stabilityDelta: 0,
+          clamped: false
+        };
+      }
+      // Tested topics use their own per-topic verified recall when available, falling back
+      // to the course-level verified recall.
+      const topicVerifiedRecall = normalized.perTopicRecall && normalized.perTopicRecall[topic.topicId] != null
+        ? normalized.perTopicRecall[topic.topicId]
+        : normalized.verifiedRecall;
+      const biasResult = computeCalibrationBias(confidenceEntry.confidence, topicVerifiedRecall);
       const adjustment = computeMasteryAdjustment(topic.currentStability, biasResult.bias);
       return {
         topicId: topic.topicId,
         topicName: topic.topicName,
         difficulty: topic.difficulty,
         weight: topic.weight,
+        tested: true,
         selfConfidence: biasResult.selfConfidence,
         verifiedRecall: biasResult.verifiedRecall,
         bias: biasResult.bias,
@@ -5134,9 +5274,11 @@
         clamped: adjustment.clamped
       };
     });
-    const weightTotal = topicResults.reduce(function sumWeight(sum, topic) { return sum + topic.weight; }, 0);
+    // Overall bias is computed over tested topics only; untested topics carry zero bias.
+    const testedResults = topicResults.filter(function isTested(t) { return t.tested; });
+    const weightTotal = testedResults.reduce(function sumWeight(sum, topic) { return sum + topic.weight; }, 0);
     const overallBias = weightTotal > 0
-      ? round(topicResults.reduce(function sumBias(sum, topic) { return sum + topic.bias * topic.weight; }, 0) / weightTotal, 6)
+      ? round(testedResults.reduce(function sumBias(sum, topic) { return sum + topic.bias * topic.weight; }, 0) / weightTotal, 6)
       : 0;
     return {
       courseId: session.courseId,
@@ -5149,9 +5291,10 @@
       topicResults,
       overallBias,
       overallClassification: calibrationClassificationForBias(overallBias),
-      overconfidentCount: topicResults.filter(function isOver(t) { return t.classification === "overconfident"; }).length,
-      underconfidentCount: topicResults.filter(function isUnder(t) { return t.classification === "underconfident"; }).length,
-      calibratedCount: topicResults.filter(function isCal(t) { return t.classification === "calibrated"; }).length
+      overconfidentCount: testedResults.filter(function isOver(t) { return t.classification === "overconfident"; }).length,
+      underconfidentCount: testedResults.filter(function isUnder(t) { return t.classification === "underconfident"; }).length,
+      calibratedCount: testedResults.filter(function isCal(t) { return t.classification === "calibrated"; }).length,
+      untestedCount: topicResults.filter(function isUntested(t) { return !t.tested; }).length
     };
   }
 
@@ -5166,6 +5309,11 @@
       throw new RangeError("unknown course id " + courseId);
     }
     scored.topicResults.forEach(function applyAdjustment(result) {
+      // Only tested topics with an actual stability change are written back.
+      // Untested topics keep their exact original stability.
+      if (!result.tested || result.stabilityDelta === 0) {
+        return;
+      }
       const topic = course.topics.find(function findTopic(item) { return item.id === result.topicId; });
       if (topic) {
         topic.stability = result.adjustedStability;

@@ -1,8 +1,10 @@
 # ExamBridge - Devpost Submission Pack
 
+**Division: Middle & High School (Grades 6-12)**
+
 Event: Cosmo Hacks 2026
 Theme: Tech for Student and Community Life
-App version: v17 (see the changelog in README.md)
+App version: v18 (see the changelog in README.md)
 
 ## Tagline
 
@@ -10,7 +12,7 @@ ExamBridge - Finals Week Study Planner. Measured on the built-in four-person stu
 
 ## Elevator pitch
 
-ExamBridge is an original, offline-first finals-week planner with zero runtime and zero development dependencies. It combines three student-centered tools in one warm campus notebook interface: an exact-constraint study schedule optimizer, an FSRS-inspired forgetting and spaced-recall model, and a study-pod overlap and reciprocal peer-teaching planner. It is designed to keep working when campus Wi-Fi does not, and every headline number it shows can be recomputed by its test suite: 144 tests and 3679 assertions, all passing.
+ExamBridge is an original, offline-first finals-week planner with zero runtime and zero development dependencies. It combines three student-centered tools in one warm campus notebook interface: an exact-constraint study schedule optimizer, an FSRS-inspired forgetting and spaced-recall model, and a study-pod overlap and reciprocal peer-teaching planner. It is designed to keep working when campus Wi-Fi does not, and every headline number it shows can be recomputed by its test suite: 160 tests and 3990 assertions, all passing.
 
 ## Inspiration
 
@@ -26,7 +28,7 @@ Core planner:
 - Study-pod matcher. Weekly free time is converted to absolute minute offsets with minute-exact intersections. Peer teaching pairs a confident student (4 or 5) with a classmate (1 or 2). Small pods use branch-and-bound selection with exact placement confirmation; larger pods use a deterministic balanced-greedy fallback.
 - Progress tracking that respects reality. Mark done pins finished blocks so they keep their exact time in every strategy. Missed a day? Re-plan remaining treats unfinished blocks as not done, keeps finished blocks as fixed history that seeds each topic's memory state, and re-optimizes every later day. Take a day off closes any future day. Import validation is strict, and an invalid draft never replaces the last good autosave.
 - Exports and sharing. Canonical JSON workspace export with strict validation (circular-reference, accessor, prototype-key, control-character, and depth checks); RFC 4180 CSV with spreadsheet formula-injection neutralization including full-width prefixes; RFC 5545 calendar with byte-aware line folding, content-hashed event UIDs, and DST-safe UTC; an escaping-safe Markdown brief; a one-page print stylesheet; zero-backend #plan= share links with a 16000 character cap and a strict hand-written base64url codec (nothing is ever uploaded); and #pod= study-pod invite links.
-- Offline first by construction. No network-required assets, no remote fonts or scripts, a stale-while-revalidate service worker (exambridge-cache-v17) that only retires its own older caches, and local-only autosave.
+- Offline first by construction. No network-required assets, no remote fonts or scripts, a stale-while-revalidate service worker (exambridge-cache-v18) that only retires its own older caches, and local-only autosave.
 
 Version highlights (full changelog in README.md):
 
@@ -35,13 +37,14 @@ Version highlights (full changelog in README.md):
 - v15 Daily Check-In. A missed-day simulator with exact before/after recall deltas and one-click Exact Undo, plus the adaptive re-scheduler that re-plans remaining days around finished history. Edge states (day beyond horizon, already past, already skipped, no blocks that day, zero remaining capacity) report honest messages. v15 also added the exam-week cognitive load and burnout heatmap SVG: stacked subject-mix bars per day, sleep-guard headroom markers, and peak-fatigue warnings, rendered with safe DOM.
 - v16 Mastery Quick-Check & Forgetting-Curve Recalibrator. A student picks any active exam subject and completes a 3-question rapid diagnostic. Default preset subjects use 72 built-in deterministic concept-check questions across 24 courses (three per course, each with four options, a correct answer, and a difficulty weight); custom user exams fall back transparently to a self-rated quiz score from 0 to 100%. The engine computes exact Calibration Bias per topic (overconfident, calibrated, or underconfident, with a +/-10% threshold) and a bounded, deterministic mastery adjustment: the proportional shift is capped at 35% and the result is clamped strictly to the engine's valid stability bounds of 0.05 to 120 days. The panel previews the real optimizer live with before and after Expected Exam-Day Recall per exam and overall, exact Study Hours Reallocated, and proof that the sleep-guard and zero-clash invariants still hold. One click on Apply Calibration commits the calibrated workspace, and Exact Undo restores the prior mastery and schedule bit-for-bit. A pure-DOM SVG Confidence vs Verified Recall Calibration Strip renders each topic against a perfect-calibration diagonal, meeting WCAG AA contrast in both light and dark themes.
 - v17 Calibration Strip right-edge clipping fix. The right-edge bias labels (+10%, -30%, -40%, and even -100% / +100%) could clip the % glyph at the right edge of the SVG card. The Calibration Strip renderer now uses a rightPad of 60 (up from 24) inside the SVG viewBox, so every bias label sits strictly inside the viewBox width with a generous right gutter of at least 18px at any viewport width. Added a regression test that parses the layout constants from the shipped source and verifies the widest possible bias label plus a minimum 18px right gutter always fits inside the SVG viewBox width.
+- v18 judge-fault fixes. Five ranked trust faults fixed: (1) Daily Check-In now separates preview from Apply and reports honest recovered versus lost minutes and blocks; (2) concept-check answer keys are evenly balanced 18/18/18/18 across A/B/C/D with per-topic binding so calibration only adjusts tested topics; (3) strategy switches and answer edits immediately invalidate stale heatmap and calibration state; (4) the Bottleneck Advisor never recommends adding workload for an overloaded day; (5) the Calibration Strip uses readable HTML labels on mobile and the print brief fits one page on Letter and A4.
 
 ## How we built it
 
 - Vanilla HTML, CSS, and JavaScript with zero runtime and zero development dependencies. The empty dependency objects in package.json are enforced by the check script. No frameworks, no remote fonts or scripts, no build step.
 - One deterministic engine module (src/exambridge_engine.js) shared by the browser app and the Node test suite through a UMD wrapper, so the exact same code runs in both.
 - Hand-written codecs everywhere: a strict UTF-8 and base64url codec for share links (canonical encoding only, no overlong UTF-8, no surrogates, prototype-key scan, length caps) and a fixed-Huffman DEFLATE plus CRC32 PNG encoder in the icon generator, with no image library.
-- The built-in Node test runner (node --test): 144 tests and 3679 assertions, with the exact assertion count printed at the end of every run.
+- The built-in Node test runner (node --test): 160 tests and 3990 assertions, with the exact assertion count printed at the end of every run.
 - A project hygiene check (scripts/check.mjs) that verifies JavaScript syntax, the empty dependency objects, offline asset paths, PNG structure (signature, chunk CRCs, inflated size), manifest and service-worker asset existence, absence of external scheme strings in runtime code, and absence of UTF-8 en or em dash bytes in any file.
 - Safe DOM only for SVG visualizations (createElementNS); a regression test enforces zero unsafe innerHTML in the calibration strip renderer.
 
@@ -55,11 +58,11 @@ Version highlights (full changelog in README.md):
 
 ## Accomplishments that we're proud of
 
-- 144 of 144 tests pass with EXACT_ASSERTION_COUNT=3679 and zero dependencies of any kind.
+- 160 of 160 tests pass with EXACT_ASSERTION_COUNT=3990 and zero dependencies of any kind.
 - The optimizer is verified against an independent brute-force oracle on small instances.
 - On all six curated presets the spaced plan lifts weakest-topic recall past both the equal split of the same slots and the cram baseline, with the cram gap ranging from 2.1 to 5.9 points (full table in README.md). On the four-person study pod preset the spaced plan reaches 90.0% vs 83.3% while using 45 fewer minutes (2655 vs 2700) and ending by 20:45.
 - npm run check passes with zero errors (CHECK_PASSED).
-- Five major feature releases (v13, v14, v15, v16, v17) each shipped with regression tests, exact undo, and a service-worker cache bump, without breaking the suite.
+- Six major feature releases (v13, v14, v15, v16, v17, v18) each shipped with regression tests, exact undo, and a service-worker cache bump, without breaking the suite.
 
 ## What we learned
 
@@ -70,7 +73,7 @@ Version highlights (full changelog in README.md):
 
 ## What's next for ExamBridge
 
-- Re-record the demo walkthrough to cover the v13 through v17 features (see the honest media note under Links below).
+- Re-record the demo walkthrough to cover the v13 through v18 features (see the honest media note under Links below).
 - Offer optional fitted per-student recall parameters, clearly labeled as estimates; the current curve is FSRS-inspired with a fixed formula, not a fitted model.
 - Add more curated presets and concept-check courses, each landing with regression tests and a cache bump.
 
@@ -82,9 +85,9 @@ Vanilla HTML, CSS, and JavaScript; the built-in Node test runner (node --test); 
 
 Every number below was measured directly in this repository:
 
-- npm test: 144 tests, 144 pass, 0 fail, and the suite prints EXACT_ASSERTION_COUNT=3679.
+- npm test: 160 tests, 160 pass, 0 fail, and the suite prints EXACT_ASSERTION_COUNT=3990.
 - npm run check: CHECK_PASSED with errors=0 (CHECK_SUMMARY files=18 jsChecked=7, counted with this pack present).
-- Service worker cache: exambridge-cache-v17 in sw.js, serving runtime assets stale-while-revalidate.
+- Service worker cache: exambridge-cache-v18 in sw.js, serving runtime assets stale-while-revalidate.
 - Concept checks: 72 built-in questions across 24 default preset courses, three per course.
 - Stability bounds: validation and calibration both clamp to 0.05 to 120 days; the calibration shift is capped at 35% with a +/-10% bias threshold.
 - Preset results (weakest-topic recall, spaced / equal split / cram): AP finals crunch 88.9% / 77.1% / 83.1%; STEM midterms 90.2% / 84.4% / 86.0%; Student athlete 86.3% / 84.2% / 83.6%; Commuter and part-time 84.8% / 82.4% / 80.4%; Four-person study pod 90.0% / 83.3% / 84.7%; Sleep-first recovery 87.2% / 83.4% / 85.1%.
@@ -97,7 +100,7 @@ The URLs below are written without the scheme prefix because the project hygiene
 - Public repo: github.com/draarivpatel-ui/exambridge
 - Demo video: youtu.be/Ey4ijhk3rjM
 
-Honest media note: the linked demo video records the v12 build. It does not show the v13 What-If Shock, v14 Bottleneck Advisor, v15 Daily Check-In, v16 Mastery Quick-Check, or v17 Calibration Strip fix features, and no updated v17 recording has been published yet. The live app and this repository are current at v17.
+Honest media note: the linked demo video records the v12 build. It does not show the v13 What-If Shock, v14 Bottleneck Advisor, v15 Daily Check-In, v16 Mastery Quick-Check, v17 Calibration Strip fix, or v18 judge-fault fix features, and no updated v18 recording has been published yet. The live app and this repository are current at v18.
 
 ## AI disclosure
 

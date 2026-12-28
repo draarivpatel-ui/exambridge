@@ -1475,14 +1475,103 @@ html[data-theme="dark"] button.shock-toggle.active {
 
 .calibration-strip {
   width: 100%;
-  overflow-x: auto;
   padding: 0.4rem 0;
 }
 
-.calibration-strip svg {
+.calibration-strip-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-bottom: 0.5rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.calibration-strip-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.calibration-strip-legend-dot {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid var(--ink);
+  box-sizing: border-box;
+}
+
+.calibration-strip-legend-dot.hollow {
+  background: var(--card);
+}
+
+.calibration-strip-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(120px, 200px) auto;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.25rem 0;
+  min-height: 44px;
+}
+
+.calibration-strip-topic-name {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.calibration-strip-plot {
   display: block;
-  max-width: 100%;
+  width: 100%;
+  max-width: 200px;
   height: auto;
+}
+
+.calibration-strip-bias {
+  font-size: 0.8rem;
+  font-weight: 700;
+  min-width: 3.5rem;
+  text-align: right;
+  color: var(--muted);
+}
+
+.calibration-strip-bias.overconfident {
+  color: var(--accent);
+}
+
+.calibration-strip-bias.underconfident {
+  color: var(--teal);
+}
+
+.calibration-strip-scale {
+  display: flex;
+  justify-content: space-between;
+  max-width: 200px;
+  margin-left: auto;
+  margin-right: 4.5rem;
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding-top: 0.2rem;
+}
+
+@media (max-width: 560px) {
+  .calibration-strip-row {
+    grid-template-columns: minmax(0, 1fr) minmax(80px, 120px) auto;
+    gap: 0.35rem;
+  }
+
+  .calibration-strip-topic-name {
+    font-size: 0.8rem;
+    white-space: normal;
+  }
+
+  .calibration-strip-scale {
+    margin-right: 3.5rem;
+  }
 }
 
 .calibration-deltas {
@@ -1892,8 +1981,8 @@ html[data-theme="dark"] button.shock-toggle.active {
 
 @media print {
   @page {
-    size: letter;
-    margin: 0.42in;
+    size: auto;
+    margin: 0.35in;
   }
 
   html,
@@ -1910,36 +1999,40 @@ html[data-theme="dark"] button.shock-toggle.active {
     display: block;
     color: #1F2933;
     font-family: var(--sans);
-    font-size: 8.6pt;
-    line-height: 1.28;
+    font-size: 7.8pt;
+    line-height: 1.22;
   }
 
   .print-brief h1 {
-    font-size: 22pt;
-    margin-bottom: 2pt;
+    font-size: 16pt;
+    margin: 0 0 2pt;
   }
 
   .print-brief h2 {
-    font-size: 11pt;
-    margin: 8pt 0 3pt;
+    font-size: 9.5pt;
+    margin: 5pt 0 2pt;
     border-bottom: 1px solid #CDBFA9;
+    page-break-after: avoid;
   }
 
   .print-brief .print-metrics {
     display: grid;
     grid-template-columns: repeat(5, 1fr);
-    gap: 4pt;
-    margin: 6pt 0;
+    gap: 3pt;
+    margin: 4pt 0;
   }
 
   .print-brief .print-metric {
     border: 1px solid #E5DDD0;
-    padding: 4pt;
+    padding: 2.5pt 3pt;
+    font-size: 7pt;
   }
 
   .print-brief table {
-    font-size: 7.2pt;
+    font-size: 6.8pt;
     page-break-inside: auto;
+    width: 100%;
+    border-collapse: collapse;
   }
 
   .print-brief tr {
@@ -1948,7 +2041,14 @@ html[data-theme="dark"] button.shock-toggle.active {
 
   .print-brief th,
   .print-brief td {
-    padding: 2.2pt 3pt;
+    padding: 1.5pt 2.5pt;
+    text-align: left;
+    vertical-align: top;
+  }
+
+  /* Keep each major section together so the brief flows onto one page cleanly. */
+  .print-brief h2 {
+    page-break-before: auto;
   }
 
   /* Ink-friendly finals card: no fills, no shadows, dark text on the white page. */
@@ -1970,8 +2070,8 @@ html[data-theme="dark"] button.shock-toggle.active {
     display: inline-block;
     border: 1px solid #857763;
     border-radius: 3pt;
-    padding: 0 3pt;
-    font-size: 7pt;
+    padding: 0 2pt;
+    font-size: 6.5pt;
     font-weight: 800;
     text-transform: uppercase;
   }

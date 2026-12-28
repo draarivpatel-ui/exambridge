@@ -112,6 +112,7 @@
     advisorStatus: document.getElementById("advisor-status"),
     checkinDaySelect: document.getElementById("checkin-day-select"),
     simulateMissedDayButton: document.getElementById("simulate-missed-day-button"),
+    applyMissedDayButton: document.getElementById("apply-missed-day-button"),
     undoMissedDayButton: document.getElementById("undo-missed-day-button"),
     checkinDeltas: document.getElementById("checkin-deltas"),
     checkinStatus: document.getElementById("checkin-status"),
@@ -2421,12 +2422,16 @@
     if (elements.simulateMissedDayButton) {
       elements.simulateMissedDayButton.disabled = draftInvalid || !lastValidWorkspace;
     }
+    // Apply is only enabled when a valid preview exists and no undo snapshot is held.
+    if (elements.applyMissedDayButton) {
+      elements.applyMissedDayButton.disabled = draftInvalid || !lastValidWorkspace || !checkinPreview || !checkinPreview.ok || hasUndo;
+    }
     if (draftInvalid || !lastValidWorkspace) {
       elements.checkinDeltas.innerHTML = "<p class='checkin-empty'>Fix the highlighted entries to run the missed-day simulation.</p>";
       return;
     }
     if (!checkinPreview) {
-      elements.checkinDeltas.innerHTML = "<p class='checkin-empty'>Pick a day and simulate a missed day to see the exact before vs after impact on recall and mastery. Nothing changes until the re-plan runs.</p>";
+      elements.checkinDeltas.innerHTML = "<p class='checkin-empty'>Pick a day and preview a missed day to see the exact before vs after impact on recall and mastery. Nothing changes until you press Apply Re-plan.</p>";
       return;
     }
     const preview = checkinPreview;
@@ -2440,13 +2445,15 @@
       checkinDeltaRowHtml("Study time", preview.before.totalMinutes + " min", preview.after.totalMinutes + " min", signedMinutes(preview.deltas.totalMinutes)),
       checkinDeltaRowHtml("Blocks", String(preview.before.totalBlocks), String(preview.after.totalBlocks), (preview.deltas.totalBlocks > 0 ? "+" : "") + preview.deltas.totalBlocks)
     ];
+    // Honest recovery accounting: show exactly what was rescheduled and what was lost.
+    const recoveryNote = "<p class='checkin-edge'>Missed through day " + preview.day + ": " + preview.missedBlockCount + " block" + (preview.missedBlockCount === 1 ? "" : "s") + ", " + preview.missedMinutes + " min. Rescheduled: " + preview.recoveredMinutes + " min. Lost: " + preview.lostMinutes + " min.</p>";
     const edgeNote = preview.edgeState !== "ok" ? "<p class='checkin-edge'>" + escapeHtml(preview.message) + "</p>" : "";
     const newlyBelow = preview.deltas.newlyBelowTarget.length
       ? "<p class='checkin-edge'>Newly below target: " + escapeHtml(preview.deltas.newlyBelowTarget.join(", ")) + "</p>"
       : "";
     elements.checkinDeltas.innerHTML =
       "<p class='checkin-summary'>" + escapeHtml(preview.message) + "</p>" +
-      rows.join("") + edgeNote + newlyBelow;
+      rows.join("") + recoveryNote + edgeNote + newlyBelow;
   }
 
   function refreshCheckinPreview() {
@@ -2477,26 +2484,49 @@
     }
     const day = elements.checkinDaySelect ? Number(elements.checkinDaySelect.value) : 0;
     try {
+      // Preview only: simulateMissedDay is pure and never mutates the workspace.
+      // The autosave and the live plan stay untouched until Apply Re-plan is pressed.
       const preview = engine.simulateMissedDay(state.workspace, day, state.strategy);
-      if (!preview.ok) {
-        checkinPreview = preview;
+      checkinPreview = preview;
+      renderCheckinPanel();
+      elements.checkinStatus.textContent = preview.ok
+        ? "Preview only. Press Apply Re-plan to commit this missed-day re-plan, or pick a different day."
+        : preview.message;
+    } catch (error) {
+      checkinPreview = null;
+      renderCheckinPanel();
+      elements.checkinStatus.textContent = "The missed-day simulation could not run: " + error.message;
+    }
+  }
+
+  function handleApplyMissedDay() {
+    if (draftInvalid || !lastValidWorkspace || !checkinPreview || !checkinPreview.ok || preMissedDayWorkspace) {
+      return;
+    }
+    const day = checkinPreview.day;
+    try {
+      // Verify the preview inputs still match the live workspace before committing.
+      const fresh = engine.simulateMissedDay(state.workspace, day, state.strategy);
+      if (!fresh.ok || fresh.missedBlockCount !== checkinPreview.missedBlockCount ||
+          fresh.missedMinutes !== checkinPreview.missedMinutes) {
+        checkinPreview = fresh;
         renderCheckinPanel();
-        elements.checkinStatus.textContent = preview.message;
+        elements.checkinStatus.textContent = "The plan changed since this preview was generated. Review the refreshed preview, then press Apply Re-plan again.";
         return;
       }
       // Snapshot through the engine, matching the applyRecovery pattern: the engine returns
       // a host-realm object that validateWorkspace accepts on the way back.
       const snapshot = engine.normalizeWorkspace(state.workspace);
-      state.workspace = preview.missedWorkspace;
+      state.workspace = fresh.missedWorkspace;
       markUserEdit();
       recompute(false);
       // recompute cleared the snapshot; restore it now so Exact Undo stays available.
       preMissedDayWorkspace = snapshot;
-      checkinPreview = preview;
+      checkinPreview = fresh;
       renderCheckinPanel();
-      elements.checkinStatus.textContent = "Missed day " + day + " applied. " + preview.missedBlockCount + " block" + (preview.missedBlockCount === 1 ? "" : "s") + " re-scheduled. Press Exact Undo to restore the previous plan.";
+      elements.checkinStatus.textContent = "Missed day " + day + " applied. " + fresh.recoveredMinutes + " min rescheduled, " + fresh.lostMinutes + " min lost. Press Exact Undo to restore the previous plan.";
     } catch (error) {
-      elements.checkinStatus.textContent = "The missed-day simulation could not run: " + error.message;
+      elements.checkinStatus.textContent = "The missed-day re-plan could not be applied: " + error.message;
     }
   }
 
@@ -2509,6 +2539,7 @@
     checkinPreview = null;
     markUserEdit();
     recompute(false);
+    renderCheckinPanel();
     elements.checkinStatus.textContent = "Missed-day re-plan undone. Your previous plan is restored exactly.";
   }
 
@@ -2849,6 +2880,22 @@
     parts.push("<div class='calibration-topic-confidence'><h3>Rate your confidence per topic (0-100%)</h3>" + topicRows + "</div>");
     parts.push("<div class='action-row compact-actions calibration-score-row'><button type='button' class='primary-button' id='calibration-score-button'>Score Calibration</button></div>");
     elements.calibrationBody.innerHTML = parts.join("");
+    // Any edit to a question answer, quiz slider, or confidence slider invalidates the
+    // scored preview so a stale calibration can never be applied. The student must press
+    // Score Calibration again to regenerate the preview from the current responses.
+    function invalidateCalibrationPreview() {
+      if (calibrationPreview) {
+        calibrationPreview = null;
+        calibrationResponses = null;
+        clearCalibrationStrip();
+        if (elements.calibrationDeltas) {
+          elements.calibrationDeltas.innerHTML = "<p class='calibration-empty'>Responses changed. Press Score Calibration to regenerate the preview.</p>";
+        }
+        if (elements.applyCalibrationButton) {
+          elements.applyCalibrationButton.disabled = true;
+        }
+      }
+    }
     // Wire live value labels for the sliders. Dynamic elements are reached through
     // querySelector on the panel body, never getElementById with a literal id, so the
     // shipped-HTML id audit stays accurate.
@@ -2858,7 +2905,12 @@
         if (valueEl) {
           valueEl.textContent = slider.value + "%";
         }
+        invalidateCalibrationPreview();
       });
+    });
+    // Radio button changes also invalidate the preview.
+    elements.calibrationBody.querySelectorAll("input[type='radio'][data-cal-check]").forEach(function wireRadio(radio) {
+      radio.addEventListener("change", invalidateCalibrationPreview);
     });
     const quizSlider = elements.calibrationBody.querySelector("input[type='range'][data-cal-quiz]");
     if (quizSlider) {
@@ -2867,6 +2919,7 @@
         if (valueEl) {
           valueEl.textContent = quizSlider.value + "%";
         }
+        invalidateCalibrationPreview();
       });
     }
     const scoreButton = elements.calibrationBody.querySelector("#calibration-score-button");
@@ -2959,11 +3012,11 @@
     }
   }
 
-  // Pure-DOM SVG Confidence vs Verified Recall Calibration Strip. Each topic gets one row
-  // with two dots: the student's self-rated confidence and the verified recall outcome,
-  // joined by a bias line. A diagonal reference marks perfect calibration. All colors meet
-  // WCAG AA (text >= 4.5:1, bars/borders >= 3.0:1) in both light and dark themes because
-  // they resolve from the same CSS custom properties the rest of the app uses.
+  // Confidence vs Verified Recall Calibration Strip. Each topic gets one stacked HTML row
+  // with a readable HTML topic-name label, a compact safe-DOM SVG plot (dots and bias line
+  // only, no SVG text), and a readable HTML bias label. HTML labels stay legible at any
+  // viewport width because they render at the CSS font size, never scaled down by a viewBox.
+  // All colors resolve from CSS custom properties so both themes meet WCAG AA contrast.
   function renderCalibrationStrip(preview) {
     const container = elements.calibrationStrip;
     if (!container) {
@@ -2983,120 +3036,112 @@
     const cardBg = styles.getPropertyValue("--card").trim() || "#FFFFFF";
 
     const results = preview.scored.topicResults;
-    const rowHeight = 36;
-    const leftPad = 140;
-    // Right pad must fit the widest bias label ("-100%" at 9px bold, about 34px) plus the 6px
-    // gap after the plot and a generous right gutter, so no label ever clips at any viewport.
-    const rightPad = 60;
-    const topPad = 36;
-    const bottomPad = 30;
-    const plotWidth = 480;
-    const width = leftPad + plotWidth + rightPad;
-    const height = topPad + results.length * rowHeight + bottomPad;
 
-    const svg = svgEl("svg", {
-      viewBox: "0 0 " + width + " " + height,
-      width: "100%",
-      role: "img",
-      "aria-label": "Calibration strip: confidence vs verified recall for " + results.length + " topics in " + preview.scored.courseName,
-      preserveAspectRatio: "xMidYMid meet"
-    });
-    svg.style.display = "block";
-    svg.style.maxWidth = "100%";
-    svg.style.height = "auto";
-
-    function xFor(value) {
-      return leftPad + Math.max(0, Math.min(1, value)) * plotWidth;
-    }
-
-    // Axis line and tick labels at 0%, 50%, 100%.
-    const axisY = topPad + results.length * rowHeight + 8;
-    svg.appendChild(svgEl("line", { x1: leftPad, y1: axisY, x2: leftPad + plotWidth, y2: axisY, stroke: borderColor, "stroke-width": 1 }));
-    [0, 0.5, 1].forEach(function addTick(fraction) {
-      const x = xFor(fraction);
-      svg.appendChild(svgEl("line", { x1: x, y1: axisY, x2: x, y2: axisY + 5, stroke: borderColor, "stroke-width": 1 }));
-      const label = svgEl("text", { x, y: axisY + 16, "text-anchor": "middle", "font-size": 10, fill: mutedColor, "font-family": "inherit" });
-      label.textContent = Math.round(fraction * 100) + "%";
-      svg.appendChild(label);
-    });
-
-    // Perfect-calibration diagonal reference (confidence == verified recall).
-    svg.appendChild(svgEl("line", {
-      x1: xFor(0), y1: topPad + results.length * rowHeight,
-      x2: xFor(1), y2: topPad,
-      stroke: borderColor, "stroke-width": 1, "stroke-dasharray": "4 4", opacity: 0.5
-    }));
-
-    results.forEach(function drawTopic(result, index) {
-      const rowY = topPad + index * rowHeight + rowHeight / 2;
-      const confX = xFor(result.selfConfidence);
-      const verifiedX = xFor(result.verifiedRecall);
-      const biasColor = result.classification === "overconfident" ? accentColor
-        : (result.classification === "underconfident" ? tealColor : mutedColor);
-
-      // Topic name label.
-      const nameLabel = svgEl("text", {
-        x: leftPad - 8, y: rowY + 3, "text-anchor": "end",
-        "font-size": 11, "font-weight": 600, fill: inkColor, "font-family": "inherit"
-      });
-      nameLabel.textContent = result.topicName.length > 20 ? result.topicName.slice(0, 19) + "\u2026" : result.topicName;
-      svg.appendChild(nameLabel);
-
-      // Row track line.
-      svg.appendChild(svgEl("line", {
-        x1: leftPad, y1: rowY, x2: leftPad + plotWidth, y2: rowY,
-        stroke: borderColor, "stroke-width": 0.5, opacity: 0.3
-      }));
-
-      // Bias connecting line between confidence and verified recall.
-      svg.appendChild(svgEl("line", {
-        x1: Math.min(confX, verifiedX), y1: rowY, x2: Math.max(confX, verifiedX), y2: rowY,
-        stroke: biasColor, "stroke-width": 3, "stroke-linecap": "round", opacity: 0.55
-      }));
-
-      // Verified recall dot (filled, larger).
-      svg.appendChild(svgEl("circle", {
-        cx: verifiedX, cy: rowY, r: 7,
-        fill: biasColor, stroke: cardBg, "stroke-width": 2
-      }));
-
-      // Self-confidence dot (hollow ring).
-      svg.appendChild(svgEl("circle", {
-        cx: confX, cy: rowY, r: 5,
-        fill: cardBg, stroke: inkColor, "stroke-width": 2.5
-      }));
-
-      // Bias value label at the right edge.
-      const biasLabel = svgEl("text", {
-        x: leftPad + plotWidth + 6, y: rowY + 3, "text-anchor": "start",
-        "font-size": 9, "font-weight": 700, fill: biasColor, "font-family": "inherit"
-      });
-      const biasText = (result.bias > 0 ? "+" : "") + Math.round(result.bias * 100) + "%";
-      biasLabel.textContent = biasText;
-      svg.appendChild(biasLabel);
-    });
-
-    // Legend row at the top.
-    const legendY = 14;
+    // Legend row as readable HTML, not SVG text.
+    const legend = document.createElement("div");
+    legend.className = "calibration-strip-legend";
     const legendItems = [
       { color: inkColor, fill: cardBg, label: "Your confidence", hollow: true },
       { color: primaryColor, fill: primaryColor, label: "Verified recall", hollow: false }
     ];
-    let legendX = leftPad;
-    legendItems.forEach(function drawLegend(item) {
-      svg.appendChild(svgEl("circle", {
-        cx: legendX, cy: legendY, r: 5,
-        fill: item.hollow ? cardBg : item.fill,
-        stroke: item.hollow ? item.color : item.fill,
-        "stroke-width": 2
-      }));
-      const text = svgEl("text", { x: legendX + 10, y: legendY + 3, "font-size": 10, fill: mutedColor, "font-family": "inherit" });
+    legendItems.forEach(function addLegendItem(item) {
+      const span = document.createElement("span");
+      span.className = "calibration-strip-legend-item";
+      const dot = document.createElement("span");
+      dot.className = "calibration-strip-legend-dot" + (item.hollow ? " hollow" : "");
+      dot.style.borderColor = item.color;
+      if (!item.hollow) {
+        dot.style.backgroundColor = item.fill;
+      }
+      span.appendChild(dot);
+      const text = document.createElement("span");
       text.textContent = item.label;
-      svg.appendChild(text);
-      legendX += 10 + item.label.length * 6 + 24;
+      span.appendChild(text);
+      legend.appendChild(span);
+    });
+    container.appendChild(legend);
+
+    // Scale labels as readable HTML below the rows.
+    const scaleRow = document.createElement("div");
+    scaleRow.className = "calibration-strip-scale";
+    [0, 50, 100].forEach(function addScaleLabel(value) {
+      const span = document.createElement("span");
+      span.textContent = value + "%";
+      scaleRow.appendChild(span);
     });
 
-    container.appendChild(svg);
+    // One stacked HTML row per topic: name label, SVG plot, bias label.
+    const plotWidth = 200;
+    const plotHeight = 28;
+    results.forEach(function drawTopicRow(result) {
+      const row = document.createElement("div");
+      row.className = "calibration-strip-row";
+
+      // HTML topic name label (always readable, never scaled by a viewBox).
+      const nameLabel = document.createElement("span");
+      nameLabel.className = "calibration-strip-topic-name";
+      nameLabel.textContent = result.topicName + (result.tested === false ? " (not tested)" : "");
+      row.appendChild(nameLabel);
+
+      // Compact SVG plot: track line, bias line, and two dots. No text inside the SVG.
+      const svg = svgEl("svg", {
+        viewBox: "0 0 " + plotWidth + " " + plotHeight,
+        class: "calibration-strip-plot",
+        role: "img",
+        "aria-label": result.topicName + ": confidence " + Math.round(result.selfConfidence * 100) + "%, verified " + (result.verifiedRecall == null ? "not tested" : Math.round(result.verifiedRecall * 100) + "%"),
+        preserveAspectRatio: "xMidYMid meet"
+      });
+      const midY = plotHeight / 2;
+      function xFor(value) {
+        return Math.max(0, Math.min(1, value)) * (plotWidth - 16) + 8;
+      }
+      const biasColor = result.classification === "overconfident" ? accentColor
+        : (result.classification === "underconfident" ? tealColor : mutedColor);
+
+      // Track line.
+      svg.appendChild(svgEl("line", {
+        x1: 8, y1: midY, x2: plotWidth - 8, y2: midY,
+        stroke: borderColor, "stroke-width": 1, opacity: 0.3
+      }));
+
+      if (result.tested !== false && result.verifiedRecall != null) {
+        const confX = xFor(result.selfConfidence);
+        const verifiedX = xFor(result.verifiedRecall);
+
+        // Bias connecting line.
+        svg.appendChild(svgEl("line", {
+          x1: Math.min(confX, verifiedX), y1: midY, x2: Math.max(confX, verifiedX), y2: midY,
+          stroke: biasColor, "stroke-width": 3, "stroke-linecap": "round", opacity: 0.55
+        }));
+
+        // Verified recall dot (filled).
+        svg.appendChild(svgEl("circle", {
+          cx: verifiedX, cy: midY, r: 6,
+          fill: biasColor, stroke: cardBg, "stroke-width": 2
+        }));
+
+        // Self-confidence dot (hollow ring).
+        svg.appendChild(svgEl("circle", {
+          cx: confX, cy: midY, r: 4.5,
+          fill: cardBg, stroke: inkColor, "stroke-width": 2
+        }));
+      }
+      row.appendChild(svg);
+
+      // HTML bias label (always readable).
+      const biasLabel = document.createElement("span");
+      biasLabel.className = "calibration-strip-bias " + (result.classification || "calibrated");
+      if (result.tested === false) {
+        biasLabel.textContent = "not tested";
+      } else {
+        biasLabel.textContent = (result.bias > 0 ? "+" : "") + Math.round(result.bias * 100) + "%";
+      }
+      row.appendChild(biasLabel);
+
+      container.appendChild(row);
+    });
+
+    container.appendChild(scaleRow);
   }
 
   function renderCalibrationDeltas(preview) {
@@ -3175,6 +3220,25 @@
       return;
     }
     try {
+      // Verify the preview inputs still match the live form before committing. If any
+      // response changed since scoring, regenerate the preview and require a fresh Apply.
+      const liveResponses = collectCalibrationResponses();
+      if (!liveResponses) {
+        return;
+      }
+      const savedResponsesJSON = JSON.stringify(calibrationResponses);
+      const liveResponsesJSON = JSON.stringify(liveResponses);
+      if (savedResponsesJSON !== liveResponsesJSON || calibrationSession.courseId !== elements.calibrationCourseSelect.value) {
+        calibrationPreview = null;
+        calibrationResponses = null;
+        clearCalibrationStrip();
+        if (elements.calibrationDeltas) {
+          elements.calibrationDeltas.innerHTML = "<p class='calibration-empty'>Responses changed since scoring. Press Score Calibration to regenerate the preview.</p>";
+        }
+        elements.applyCalibrationButton.disabled = true;
+        elements.calibrationStatus.textContent = "The form changed since this preview was scored. Review the refreshed inputs, then press Score Calibration again.";
+        return;
+      }
       // Snapshot through the engine so Exact Undo restores the prior workspace bit-for-bit.
       const snapshot = engine.normalizeWorkspace(state.workspace);
       const savedSession = calibrationSession;
@@ -3505,6 +3569,18 @@
         renderPrintBrief();
         refreshShockPreview();
         refreshAdvisor();
+        // Strategy changes alter the schedule, so the heatmap, check-in preview, and
+        // calibration preview must all be recomputed against the new active result.
+        // Stale state from a previous strategy must never survive the switch.
+        checkinPreview = null;
+        calibrationPreview = null;
+        calibrationResponses = null;
+        renderCheckinPanel();
+        renderHeatmap();
+        renderCalibrationPanel();
+        if (elements.applyCalibrationButton) {
+          elements.applyCalibrationButton.disabled = true;
+        }
         persistState();
       });
     });
@@ -3640,6 +3716,12 @@
       drawTimeline();
       drawRecallCurve();
       drawPodMap();
+      // Repaint the calibration strip and heatmap so SVG colors resolve from the new
+      // theme's CSS custom properties instead of leaving stale light/dark ink.
+      renderHeatmap();
+      if (calibrationPreview && calibrationPreview.ok) {
+        renderCalibrationStrip(calibrationPreview);
+      }
       persistState();
     });
     if (typeof window.matchMedia === "function") {
@@ -3653,6 +3735,10 @@
         drawTimeline();
         drawRecallCurve();
         drawPodMap();
+        renderHeatmap();
+        if (calibrationPreview && calibrationPreview.ok) {
+          renderCalibrationStrip(calibrationPreview);
+        }
       };
       if (typeof schemeQuery.addEventListener === "function") {
         schemeQuery.addEventListener("change", followScheme);
@@ -3682,6 +3768,9 @@
     if (elements.simulateMissedDayButton) {
       elements.simulateMissedDayButton.addEventListener("click", handleSimulateMissedDay);
     }
+    if (elements.applyMissedDayButton) {
+      elements.applyMissedDayButton.addEventListener("click", handleApplyMissedDay);
+    }
     if (elements.undoMissedDayButton) {
       elements.undoMissedDayButton.addEventListener("click", handleUndoMissedDay);
     }
@@ -3690,6 +3779,24 @@
     }
     if (elements.calibrationStartButton) {
       elements.calibrationStartButton.addEventListener("click", handleCalibrationStart);
+    }
+    if (elements.calibrationCourseSelect) {
+      // Changing the subject invalidates any in-progress session and scored preview so a
+      // stale calibration can never be applied to a different course.
+      elements.calibrationCourseSelect.addEventListener("change", function onCalibrationCourseChange() {
+        calibrationSession = null;
+        calibrationPreview = null;
+        calibrationResponses = null;
+        renderCalibrationForm();
+        clearCalibrationStrip();
+        if (elements.calibrationDeltas) {
+          elements.calibrationDeltas.innerHTML = "";
+        }
+        if (elements.applyCalibrationButton) {
+          elements.applyCalibrationButton.disabled = true;
+        }
+        elements.calibrationStatus.textContent = "";
+      });
     }
     if (elements.applyCalibrationButton) {
       elements.applyCalibrationButton.addEventListener("click", handleApplyCalibration);

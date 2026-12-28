@@ -1,5 +1,7 @@
 # ExamBridge
 
+**Division: Middle & High School (Grades 6-12)**
+
 - Live Demo: https://aariv.xyz/exambridge/
 - Public Repo: https://github.com/draarivpatel-ui/exambridge
 - Demo Video: https://youtu.be/Ey4ijhk3rjM
@@ -12,14 +14,14 @@ ExamBridge is an original, offline-first finals-week planner built for Cosmo Hac
 
 The project has zero runtime dependencies, zero development dependencies, and no network-required assets. It is designed to keep working when campus Wi-Fi does not.
 
-## Latest in v17
+## Latest in v18
 
-Five releases since v12, each shipped with regression tests and a service-worker cache bump. v13 added the What-If Exam Shock stress simulator and zero-backend share links. v14 added the Bottleneck Advisor with one-click recovery proof. v15 added the Daily Check-In missed-day simulator and cognitive load heatmap. v16 added the Mastery Quick-Check and Forgetting-Curve Recalibrator with the Calibration Strip. v17 fixed a Calibration Strip right-edge label clipping bug. Current suite: 144 tests, 3679 assertions, all passing.
+Six releases since v12, each shipped with regression tests and a service-worker cache bump. v13 added the What-If Exam Shock stress simulator and zero-backend share links. v14 added the Bottleneck Advisor with one-click recovery proof. v15 added the Daily Check-In missed-day simulator and cognitive load heatmap. v16 added the Mastery Quick-Check and Forgetting-Curve Recalibrator with the Calibration Strip. v17 fixed a Calibration Strip right-edge label clipping bug. v18 fixed five judge-ranked trust faults: check-in preview isolation with honest recovery counts, balanced concept-check answer keys with topic-scoped calibration, stale-state elimination on strategy and answer changes, overload-honest bottleneck recovery, and readable mobile calibration labels with a one-page print brief. Current suite: 160 tests, 3990 assertions, all passing.
 
 ## Why ExamBridge stands out
 
 - Provably optimal on small instances. For workspaces with at most four topics and six candidate slots the optimizer exhaustively enumerates every assignment, and the test suite checks it against an independent brute-force oracle. On those instances the plan is the verified best, not a heuristic guess.
-- A heavy proof burden with zero dependencies. 144 tests and 3679 assertions run on the built-in Node test runner with zero runtime and zero development dependencies. Every export is verified byte by byte: RFC 4180 CSV with formula-injection neutralization, RFC 5545 calendar with byte-aware folding and DST-safe UTC, and escaping-safe Markdown.
+- A heavy proof burden with zero dependencies. 160 tests and 3990 assertions run on the built-in Node test runner with zero runtime and zero development dependencies. Every export is verified byte by byte: RFC 4180 CSV with formula-injection neutralization, RFC 5545 calendar with byte-aware folding and DST-safe UTC, and escaping-safe Markdown.
 - Spaced beats cram on every realistic scenario. Across all six curated presets the spaced plan lifts weakest-topic recall past both an equal split of the same slots and a last-minute cram baseline, with the cram gap ranging from 2.1 to 5.9 points (see the preset table below).
 - Offline first by construction. No network-required assets, no remote fonts or scripts, a stale-while-revalidate service worker, and local-only autosave.
 
@@ -40,13 +42,24 @@ npm run check
 npm test
 ```
 
-The check script verifies JavaScript syntax, the empty dependency objects, offline asset paths, PNG signatures, absence of external scheme strings in runtime code (documentation files may reference project URLs), and absence of UTF-8 en or em dash bytes. The test suite uses the built-in Node test runner: 144 tests and 3679 assertions, all passing, and it prints its exact assertion count.
+The check script verifies JavaScript syntax, the empty dependency objects, offline asset paths, PNG signatures, absence of external scheme strings in runtime code (documentation files may reference project URLs), and absence of UTF-8 en or em dash bytes. The test suite uses the built-in Node test runner: 160 tests and 3990 assertions, all passing, and it prints its exact assertion count.
 
 Useful regeneration command:
 
 ```sh
 npm run icons
 ```
+
+## What changed in v18
+
+- **Daily Check-In preview isolation and honest recovery counts.** Simulating a missed day is now a pure preview that never mutates the workspace or autosave. A separate Apply Re-plan button commits the re-plan only after verifying the preview inputs still match the live workspace. The engine now counts every unfinished block through the cutoff day (not just on the selected day) and reports exact recovered versus lost minutes and blocks, so a dropped block is never called recovered.
+- **Balanced concept-check answer keys and topic-scoped calibration.** The 72 built-in concept-check questions across 24 courses now have exactly 18 correct answers at each of positions A, B, C, and D, and no course has all three answers at the same position, so choosing one letter throughout never earns a perfect score. Every question binds to a specific topicId, and calibration only adjusts topics with at least one linked question. Untested topics keep their exact original stability bit-for-bit. Per-topic verified recall is computed from the checks linked to each topic.
+- **Stale-state elimination.** Switching strategy (Spaced / Equal Split / Cram) now re-renders the cognitive load heatmap, the check-in panel, and the calibration panel, and clears any stale preview. Changing a concept-check answer, confidence slider, or quiz slider invalidates the scored calibration preview immediately. Changing the selected subject clears the session and preview. Apply Calibration re-collects live form responses and refuses to commit if they differ from the scored preview.
+- **Overload-honest Bottleneck Advisor.** When the diagnosed bottleneck is an overloaded study day, the recovery search never extends availability windows or raises the global cap. It only tries raising caps on other days so the optimizer can spread blocks onto slack days, skips the flagged day entirely, and rejects any candidate that would increase the flagged day's load. The no-recovery message for overload suggests spreading or reducing load instead of adding capacity.
+- **Readable mobile calibration labels and one-page print brief.** The Calibration Strip now uses stacked HTML rows with readable HTML topic-name and bias labels (0.80-0.85rem) alongside a compact safe-DOM SVG plot, instead of SVG text that scaled down to 4.7px on a 390px phone. The meaningless diagonal reference is removed. Both the heatmap and calibration strip repaint on theme changes. The print stylesheet uses compact font sizes (7.8pt body, 6.8pt tables) and 0.35in margins with `size: auto` so the default brief fits one page on both US Letter and A4.
+- **Prize-eligibility division header.** `Division: Middle & High School (Grades 6-12)` now appears at the top of README.md and DEVPOST_SUBMISSION_PACK.md.
+- Added 16 regression tests (160 total, 3990 assertions) covering all five judge-ranked fixes.
+- Service worker cache bumped to `exambridge-cache-v18`.
 
 ## What changed in v17
 
@@ -181,7 +194,7 @@ ExamBridge includes:
 - RFC 5545 calendar export in floating local or UTC-marked forms with byte-aware line folding, content-hashed event UIDs, four-digit years, no iTIP `METHOD`, and exam-start marker events when a plan has no study blocks
 - a printable Markdown study brief that escapes table pipes, markup, and link brackets
 - a compact print stylesheet for a one-page paper brief
-- a web app manifest, service worker cache, and locally generated PNG icons; the service worker serves runtime assets stale-while-revalidate from `exambridge-cache-v17` (a cached copy answers at once while the network refreshes it in the background, so updates never freeze behind a cache-first entry) and only retires its own older `exambridge-cache-` caches
+- a web app manifest, service worker cache, and locally generated PNG icons; the service worker serves runtime assets stale-while-revalidate from `exambridge-cache-v18` (a cached copy answers at once while the network refreshes it in the background, so updates never freeze behind a cache-first entry) and only retires its own older `exambridge-cache-` caches
 - local autosave that only ever stores a workspace that passed validation, so an invalid draft never replaces the last good plan
 - a hand-written fixed-Huffman DEFLATE and CRC32 PNG encoder in the icon generator; no image library is used
 
