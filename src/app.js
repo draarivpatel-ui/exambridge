@@ -67,6 +67,8 @@
     podMatchList: document.getElementById("pod-match-list"),
     podTopicOptions: document.getElementById("pod-topic-options"),
     dayInspector: document.getElementById("day-inspector"),
+    jumpToNextBlock: document.getElementById("jump-to-next-block"),
+    dailyBreakdownTable: document.getElementById("daily-breakdown-table"),
     comparisonBody: document.querySelector("#comparison-table tbody"),
     comparisonCaption: document.getElementById("comparison-caption"),
     comparisonMobileCaption: document.getElementById("comparison-mobile-caption"),
@@ -195,6 +197,9 @@
   let calibrationPreview = null;
   let calibrationResponses = null;
   let preCalibrationWorkspace = null;
+  // Canonical normalized workspace + strategy captured when the calibration was scored,
+  // so Apply can verify nothing changed underneath the scored preview before committing.
+  let calibrationScoredSnapshot = { workspaceJSON: "", strategy: "" };
   // Tracks the last rendered availability JSON so the availability editor only re-renders
   // when the data changes, never while the student is typing in a time input.
   let lastAvailabilityJSON = "";
@@ -374,10 +379,16 @@
 
   function scheduleRecompute() {
     markUserEdit();
-    // Invalidate the check-in preview synchronously on any input event, not after the
-    // debounce. A preview generated against the old workspace must never survive an edit.
+    // Invalidate BOTH the check-in and calibration previews synchronously on any input
+    // event, not after the debounce. A preview generated against the old workspace must
+    // never survive an edit, and a stale scored calibration must never be applicable.
     checkinPreview = null;
     checkinPreviewSnapshot = { workspaceJSON: "", day: -1, strategy: "" };
+    if (calibrationPreview || calibrationSession) {
+      calibrationSession = null;
+      invalidateCalibrationDisplay("Workspace changed. Start the quick-check again to score a fresh calibration.");
+      renderCalibrationForm();
+    }
     window.clearTimeout(refreshTimer);
     elements.saveState.textContent = "Saving changes...";
     refreshTimer = window.setTimeout(function refreshAfterEdit() {
@@ -458,6 +469,7 @@
     calibrationPreview = null;
     calibrationSession = null;
     calibrationResponses = null;
+    calibrationScoredSnapshot = { workspaceJSON: "", strategy: "" };
     // Clear the visible calibration DOM too, so a block-length or workspace change never
     // leaves stale strip rows or deltas from the previous plan on screen. Callers that just
     // applied a calibration re-render the panel immediately after this recompute.
@@ -468,6 +480,9 @@
     if (elements.applyCalibrationButton) {
       elements.applyCalibrationButton.disabled = true;
     }
+    // Rebuild the calibration form so a cleared session never leaves a dead enabled Score
+    // button visible. The form renders the Start state when no session is active.
+    renderCalibrationForm();
     const validation = engine.validateWorkspace(state.workspace);
     const draftErrors = podDraftErrorList();
     if (!validation.valid || draftErrors.length) {
@@ -533,11 +548,16 @@
       renderCourseEditor();
       renderPodEditor();
     }
-    // Re-render the availability editor only when the availability data actually changed,
-    // so typing in a time input never loses focus mid-edit.
-    const availabilityJSON = JSON.stringify(state.workspace.availability || []);
-    if (availabilityJSON !== lastAvailabilityJSON) {
-      lastAvailabilityJSON = availabilityJSON;
+    // Re-render the availability editor only when the availability data, exam horizon, or
+    // start date actually changed, so typing in a time input never loses focus mid-edit
+    // but moving an exam day immediately renders the new day rows.
+    const availabilityKey = JSON.stringify({
+      availability: state.workspace.availability || [],
+      horizon: examHorizon(),
+      startDate: state.workspace.meta.startDate
+    });
+    if (availabilityKey !== lastAvailabilityJSON) {
+      lastAvailabilityJSON = availabilityKey;
       renderAvailabilityEditor();
     }
     persistState();
@@ -1103,6 +1123,10 @@
   function renderDayInspector() {
     if (!activeResult) {
       elements.dayInspector.innerHTML = "<strong>No valid plan yet.</strong> Correct the highlighted workspace entries to rebuild the schedule." + progressControlsHtml();
+      if (elements.jumpToNextBlock) {
+        elements.jumpToNextBlock.hidden = true;
+        elements.jumpToNextBlock.onclick = null;
+      }
       return;
     }
     const day = Math.min(state.selectedDay, examHorizon());
@@ -1150,6 +1174,27 @@
       progressHtml +
       (dayButtons.length ? "<div class='action-row compact-actions progress-actions'>" + dayButtons.join("") + "</div>" : "") +
       progressControlsHtml();
+
+    // Show the Jump to Next Block link when a future unfinished block exists beyond the
+    // currently inspected day, giving mobile users a one-tap path past the long timeline.
+    if (elements.jumpToNextBlock) {
+      const nextBlock = activeResult.blocks.find(function nextUpcoming(block) {
+        return !block.history && !block.done && block.day > day;
+      });
+      if (nextBlock) {
+        elements.jumpToNextBlock.hidden = false;
+        elements.jumpToNextBlock.textContent = "Jump to Next Block (day " + nextBlock.day + ", " + nextBlock.start + ")";
+        elements.jumpToNextBlock.onclick = function jumpToNext() {
+          state.selectedDay = nextBlock.day;
+          renderDayInspector();
+          drawTimeline();
+          elements.dayInspector.scrollIntoView({ behavior: "smooth", block: "start" });
+        };
+      } else {
+        elements.jumpToNextBlock.hidden = true;
+        elements.jumpToNextBlock.onclick = null;
+      }
+    }
   }
 
   // Applies a progress change, re-optimizes immediately, and reports how recall moved.
@@ -1701,7 +1746,8 @@
     if (!podResult || !podResult.matches.length) {
       elements.podMatchList.innerHTML = "<p>No reciprocal peer-teaching sessions fit the current roster yet.</p>";
     } else {
-      elements.podMatchList.innerHTML = "<ol>" + podResult.matches.map(function matchItem(match) {
+      elements.podMatchList.innerHTML = "<p class='pod-independence-note'>These pairings are independent peer-study suggestions. They are not reserved in your solo conflict checks, so confirm a time with your partner before relying on it.</p>" +
+        "<ol>" + podResult.matches.map(function matchItem(match) {
         return "<li><strong>" + escapeHtml(dayNames[match.day] + " " + match.start + "-" + match.end) + "</strong> " +
           escapeHtml(match.teacherName) + " teaches " + escapeHtml(match.learnerName) +
           " <span>" + escapeHtml(match.topic) + " (+" + engine.round(match.masteryLift, 1) + " lift)</span></li>";
@@ -1883,6 +1929,23 @@
     if (!elements.availabilityEditor) {
       return;
     }
+    // Preserve keyboard focus across re-renders: record which input was focused before
+    // rebuilding the DOM, then restore focus to the equivalent input afterward. Without
+    // this, editing a cap or time input drops focus to the body after every recompute.
+    const active = document.activeElement;
+    let focusTarget = null;
+    if (active && elements.availabilityEditor.contains(active)) {
+      const dayRow = active.closest("[data-availability-day]");
+      const field = active.dataset ? active.dataset.availabilityField : null;
+      if (dayRow && field) {
+        const windowRow = active.closest("[data-window-index]");
+        focusTarget = {
+          day: dayRow.dataset.availabilityDay,
+          field,
+          windowIndex: windowRow ? windowRow.dataset.windowIndex : null
+        };
+      }
+    }
     const availability = state.workspace.availability || [];
     const horizon = examHorizon();
     if (elements.availabilitySummary) {
@@ -1908,6 +1971,18 @@
         "</div>");
     }
     elements.availabilityEditor.innerHTML = rows.join("");
+    // Restore focus to the equivalent input after the rebuild.
+    if (focusTarget) {
+      let selector = "[data-availability-day='" + focusTarget.day + "'] ";
+      if (focusTarget.windowIndex != null) {
+        selector += "[data-window-index='" + focusTarget.windowIndex + "'] ";
+      }
+      selector += "[data-availability-field='" + focusTarget.field + "']";
+      const restored = elements.availabilityEditor.querySelector(selector);
+      if (restored && typeof restored.focus === "function") {
+        restored.focus();
+      }
+    }
   }
 
   // Converts an HH:MM time input value to fractional hours for the workspace model.
@@ -2277,6 +2352,10 @@
     if (!shockSelection.length || draftInvalid || !lastValidWorkspace) {
       shockPreview = null;
       renderShockPanel();
+      // The advisor scope follows the shock preview: when the last shock is toggled off,
+      // the advisor must refresh back to the live workspace instead of leaving stale
+      // preview diagnostics active. Never return early without refreshing the advisor.
+      refreshAdvisor();
       return;
     }
     try {
@@ -2402,7 +2481,11 @@
       html += "<p class='advisor-recovery-note'>" + escapeHtml(advisorRecovery.message) + "</p>";
       if (advisorRecovery.attempts && advisorRecovery.attempts.length) {
         html += "<ul class='advisor-attempts'>" + advisorRecovery.attempts.slice(0, 4).map(function attemptItem(attempt) {
-          return "<li>" + escapeHtml(attempt.description) + ": " + (attempt.ok ? "no recall gain" : escapeHtml(attempt.error || "not applicable")) + "</li>";
+          // Report the ACTUAL failed criterion for each rejected attempt, not a blanket
+          // "no recall gain". An attempt that gained recall but failed the overload test
+          // must say so honestly.
+          const reason = attempt.rejectionReason || (attempt.ok ? "no recall gain" : (attempt.error || "not applicable"));
+          return "<li>" + escapeHtml(attempt.description) + ": " + escapeHtml(reason) + "</li>";
         }).join("") + "</ul>";
       }
     }
@@ -2605,9 +2688,11 @@
       checkinPreview = preview;
       checkinPreviewSnapshot = captureCheckinSnapshot(day);
       renderCheckinPanel();
+      // When the preview is not ok, renderCheckinPanel already shows preview.message inside
+      // the deltas panel. Do not duplicate the same failure text in the status line too.
       elements.checkinStatus.textContent = preview.ok
         ? "Preview only. Press Apply Re-plan to commit this missed-day re-plan, or pick a different day."
-        : preview.message;
+        : "";
     } catch (error) {
       checkinPreview = null;
       renderCheckinPanel();
@@ -2689,6 +2774,10 @@
     const legend = elements.heatmapLegend;
     if (!container) {
       return;
+    }
+    // Clear the daily breakdown table alongside the heatmap so stale data never lingers.
+    if (elements.dailyBreakdownTable) {
+      elements.dailyBreakdownTable.innerHTML = "";
     }
     // Safe-DOM: clear by removing children, never innerHTML with dynamic data.
     while (container.firstChild) {
@@ -2899,6 +2988,57 @@
         legend.appendChild(warnItem);
       }
     }
+
+    // Readable daily breakdown table alongside the heatmap: daily totals, course mix, and
+    // sleep headroom in text form, so the data is accessible without reading the SVG.
+    renderDailyBreakdownTable(data);
+  }
+
+  // Renders a plain HTML table of daily totals, course mix, and sleep headroom derived
+  // from the same engine.dailyLoadHeatmap data as the SVG heatmap.
+  function renderDailyBreakdownTable(data) {
+    const container = elements.dailyBreakdownTable;
+    if (!container) {
+      return;
+    }
+    if (!data || !data.days || !data.days.length) {
+      container.innerHTML = "";
+      return;
+    }
+    const rows = data.days.map(function dayRow(day) {
+      const mix = day.courseMix.length
+        ? day.courseMix.map(function mixEntry(entry) {
+            return entry.courseName + " " + entry.minutes + "m";
+          }).join(", ")
+        : "None";
+      const headroom = day.sleepHeadroomMin == null
+        ? "--"
+        : day.sleepHeadroomMin + " min";
+      const flags = [];
+      if (day.overCap) {
+        flags.push("over cap");
+      }
+      if (day.pastCutoff) {
+        flags.push("past sleep cutoff");
+      }
+      if (day.isSkipped) {
+        flags.push("skipped");
+      }
+      if (day.isPast) {
+        flags.push("past");
+      }
+      return "<tr>" +
+        "<td>" + escapeHtml(dayLabel(day.day)) + " (day " + day.day + ")</td>" +
+        "<td>" + day.totalMinutes + " min / " + day.capMinutes + " cap</td>" +
+        "<td>" + escapeHtml(mix) + "</td>" +
+        "<td>" + escapeHtml(headroom) + "</td>" +
+        "<td>" + escapeHtml(flags.length ? flags.join(", ") : "OK") + "</td>" +
+        "</tr>";
+    }).join("");
+    container.innerHTML = "<table>" +
+      "<caption>Daily breakdown: totals, course mix, and sleep headroom</caption>" +
+      "<thead><tr><th>Day</th><th>Total / Cap</th><th>Course mix</th><th>Sleep headroom</th><th>Flags</th></tr></thead>" +
+      "<tbody>" + rows + "</tbody></table>";
   }
 
   // v16: Prove Your Readiness calibration panel. Populates the subject picker, renders the
@@ -2985,8 +3125,9 @@
             "<input type='radio' id='" + inputId + "' name='cal-q" + check.index + "' value='" + optionIndex + "' data-cal-check='" + check.index + "'>" +
             "<span>" + escapeHtml(optionText) + "</span></label>";
         }).join("");
-        return "<div class='calibration-check-item'><p class='calibration-check-prompt'>" + (check.index + 1) + ". " + escapeHtml(check.prompt) + "</p>" +
-          "<div class='calibration-check-options' role='radiogroup' aria-label='Question " + (check.index + 1) + "'>" + options + "</div></div>";
+        const promptId = "cal-q" + check.index + "-prompt";
+        return "<div class='calibration-check-item'><p class='calibration-check-prompt' id='" + promptId + "'>" + (check.index + 1) + ". " + escapeHtml(check.prompt) + "</p>" +
+          "<div class='calibration-check-options' role='radiogroup' aria-labelledby='" + promptId + "'>" + options + "</div></div>";
       }).join("");
       parts.push("<fieldset class='calibration-check-group'><legend>Rapid concept check (3 questions)</legend>" + checkHtml + "</fieldset>");
     } else {
@@ -3103,6 +3244,15 @@
     return responses;
   }
 
+  // Captures the full input state behind a scored calibration so Apply can verify nothing
+  // changed: the canonical normalized workspace and the strategy.
+  function captureCalibrationSnapshot() {
+    return {
+      workspaceJSON: engine.canonicalJSONStringify(engine.normalizeWorkspace(state.workspace)),
+      strategy: state.strategy
+    };
+  }
+
   function handleCalibrationScore() {
     if (draftInvalid || !lastValidWorkspace || !calibrationSession) {
       return;
@@ -3114,6 +3264,7 @@
     try {
       calibrationResponses = responses;
       calibrationPreview = engine.simulateCalibration(state.workspace, calibrationSession.courseId, responses, state.strategy);
+      calibrationScoredSnapshot = captureCalibrationSnapshot();
       elements.calibrationStatus.textContent = "";
       renderCalibrationStrip(calibrationPreview);
       renderCalibrationDeltas(calibrationPreview);
@@ -3141,6 +3292,7 @@
   function invalidateCalibrationDisplay(emptyMessage) {
     calibrationPreview = null;
     calibrationResponses = null;
+    calibrationScoredSnapshot = { workspaceJSON: "", strategy: "" };
     clearCalibrationStrip();
     if (elements.calibrationDeltas) {
       elements.calibrationDeltas.innerHTML = emptyMessage
@@ -3317,11 +3469,26 @@
       elements.calibrationDeltas.innerHTML = "";
       return;
     }
+    // When the same assessed evidence was already applied, show an unchanged state instead
+    // of advertising before/after deltas that did not actually happen.
+    if (preview.alreadyApplied === true) {
+      elements.calibrationDeltas.innerHTML = "<p class='calibration-summary'>" +
+        escapeHtml(preview.scored.courseName) + ": Already applied (0.00 day delta). " +
+        "This exact assessed evidence was already calibrated; no further stability change occurs.</p>";
+      return;
+    }
     const scored = preview.scored;
+    // Reserve "verified" strictly for actual concept-check results. Self-rated quiz scores
+    // are labeled "Self-rated" in both the UI and the PDF so a student never mistakes a
+    // self-assessment for verified evidence.
+    const isSelfRated = scored.verifiedSource === "self_rated_quiz";
+    const recallLabel = isSelfRated ? "Self-rated recall" : "verified recall";
+    const vsLabel = isSelfRated ? "vs self-rated" : "vs verified";
+    const sourceLabel = scored.hasBuiltinChecks ? "3-question concept check" : "self-rated quiz";
     const parts = [];
     parts.push("<p class='calibration-summary'>" +
-      escapeHtml(scored.courseName) + ": verified recall " + percent(scored.verifiedRecall * 100) +
-      " (" + (scored.hasBuiltinChecks ? "3-question concept check" : "self-rated quiz") + "). Overall calibration: " +
+      escapeHtml(scored.courseName) + ": " + recallLabel + " " + percent(scored.verifiedRecall * 100) +
+      " (" + sourceLabel + "). Overall calibration: " +
       calibrationClassificationBadge(scored.overallClassification) +
       "</p>");
 
@@ -3339,7 +3506,7 @@
       return "<div class='calibration-topic-result'>" +
         "<span class='calibration-topic-result-name'>" + escapeHtml(result.topicName) + " " + calibrationClassificationBadge(result.classification) + "</span>" +
         "<span class='calibration-topic-result-detail'>conf " + percent(result.selfConfidence * 100, 0) +
-        " vs verified " + percent(result.verifiedRecall * 100, 0) +
+        " " + vsLabel + " " + percent(result.verifiedRecall * 100, 0) +
         " (bias " + (result.bias > 0 ? "+" : "") + Math.round(result.bias * 100) + "%), " + escapeHtml(stabilityText) + "</span>" +
         "</div>";
     }).join("");
@@ -3392,6 +3559,9 @@
     if (!calibrationPreview || !calibrationPreview.ok || draftInvalid || !lastValidWorkspace) {
       return;
     }
+    // Cancel any pending debounced recompute before applying, so a stale timer cannot
+    // fire mid-apply and wipe the fresh Exact Undo snapshot we are about to create.
+    window.clearTimeout(refreshTimer);
     try {
       // Verify the preview inputs still match the live form before committing. If any
       // response changed since scoring, regenerate the preview and require a fresh Apply.
@@ -3401,9 +3571,15 @@
       }
       const savedResponsesJSON = JSON.stringify(calibrationResponses);
       const liveResponsesJSON = JSON.stringify(liveResponses);
-      if (savedResponsesJSON !== liveResponsesJSON || calibrationSession.courseId !== elements.calibrationCourseSelect.value) {
-        invalidateCalibrationDisplay("Responses changed since scoring. Press Score Calibration to regenerate the preview.");
-        elements.calibrationStatus.textContent = "The form changed since this preview was scored. Review the refreshed inputs, then press Score Calibration again.";
+      // Also verify the live normalized workspace and strategy still match what was scored.
+      // A cap edit, strategy switch, or any workspace change invalidates the scored preview.
+      const liveSnapshot = captureCalibrationSnapshot();
+      const workspaceUnchanged = liveSnapshot.workspaceJSON === calibrationScoredSnapshot.workspaceJSON &&
+        liveSnapshot.strategy === calibrationScoredSnapshot.strategy;
+      if (savedResponsesJSON !== liveResponsesJSON || calibrationSession.courseId !== elements.calibrationCourseSelect.value || !workspaceUnchanged) {
+        invalidateCalibrationDisplay("Inputs changed since scoring. Press Score Calibration to regenerate the preview.");
+        elements.calibrationStatus.textContent = "The plan or form changed since this preview was scored. Review the refreshed inputs, then press Score Calibration again.";
+        renderCalibrationForm();
         return;
       }
       // Snapshot through the engine so Exact Undo restores the prior workspace bit-for-bit.
@@ -3422,12 +3598,17 @@
       calibrationSession = savedSession;
       calibrationResponses = savedResponses;
       calibrationPreview = applied;
+      calibrationScoredSnapshot = captureCalibrationSnapshot();
       renderCalibrationForm();
       renderCalibrationStrip(applied);
       renderCalibrationDeltas(applied);
       elements.undoCalibrationButton.disabled = false;
       elements.applyCalibrationButton.disabled = true;
-      elements.calibrationStatus.textContent = "Calibration applied to " + applied.scored.courseName + ". Press Exact Undo to restore the previous plan bit-for-bit.";
+      if (applied.alreadyApplied === true) {
+        elements.calibrationStatus.textContent = "Already applied: this exact assessed evidence was already calibrated. No further stability change (0.00 day delta). Press Exact Undo to restore the previous plan bit-for-bit.";
+      } else {
+        elements.calibrationStatus.textContent = "Calibration applied to " + applied.scored.courseName + ". Press Exact Undo to restore the previous plan bit-for-bit.";
+      }
     } catch (error) {
       elements.calibrationStatus.textContent = "The calibration could not be applied: " + error.message;
     }
@@ -3644,6 +3825,7 @@
       return "<tr><td>" + escapeHtml(dayLabel(day)) + "</td><td>Day " + day + "</td><td>" + plan + "</td></tr>";
     }).join("");
     const podPrint = podResult && podResult.matches.length ? "<h2>Study-pod pairing sheet</h2>" +
+      "<p>These pairings are independent peer-study suggestions, not reserved blocks in the solo schedule. Confirm times with your partner.</p>" +
       "<table><thead><tr><th>Day</th><th>Time</th><th>Teacher</th><th>Learner</th><th>Topic</th></tr></thead><tbody>" +
       podResult.matches.map(function matchRow(match) {
         return "<tr><td>" + escapeHtml(dayNames[match.day]) + "</td><td>" + escapeHtml(match.start + "-" + match.end) + "</td><td>" + escapeHtml(match.teacherName) + "</td><td>" + escapeHtml(match.learnerName) + "</td><td>" + escapeHtml(match.topic) + "</td></tr>";
@@ -3672,8 +3854,10 @@
     let calibrationPrint = "";
     if (calibrationPreview && calibrationPreview.ok && calibrationPreview.scored) {
       const scored = calibrationPreview.scored;
+      const isSelfRated = scored.verifiedSource === "self_rated_quiz";
+      const printRecallLabel = isSelfRated ? "Self-rated recall" : "Verified recall";
       calibrationPrint = "<h2>Readiness calibration: " + escapeHtml(scored.courseName) + "</h2>" +
-        "<p>Verified recall " + percent(scored.verifiedRecall * 100) +
+        "<p>" + printRecallLabel + " " + percent(scored.verifiedRecall * 100) +
         " (" + (scored.hasBuiltinChecks ? "3-question concept check" : "self-rated quiz") +
         "). Overall calibration: <span class='print-calibration-badge'>" + escapeHtml(scored.overallClassification) + "</span>. " +
         "Exam-day recall " + percent(calibrationPreview.before.examRecallPercent) + " to " + percent(calibrationPreview.after.examRecallPercent) +
@@ -3735,11 +3919,13 @@
         // Strategy changes alter the schedule, so the heatmap, check-in preview, and
         // calibration preview must all be recomputed against the new active result.
         // Stale state from a previous strategy must never survive the switch. Clear both
-        // the calibration state and its visible DOM so old deltas never linger.
+        // the calibration state and its visible DOM so old deltas never linger. The session
+        // is cleared too, so the form rebuilds to the Start state; the message must direct
+        // the student to Start, never to a Score button that no longer exists.
         checkinPreview = null;
         checkinPreviewSnapshot = { workspaceJSON: "", day: -1, strategy: "" };
         calibrationSession = null;
-        invalidateCalibrationDisplay("Strategy changed. Press Score Calibration to regenerate the preview against the new plan.");
+        invalidateCalibrationDisplay("Strategy changed. Press Start Quick-Check to score a fresh calibration against the new plan.");
         renderCheckinPanel();
         renderHeatmap();
         renderCalibrationPanel();

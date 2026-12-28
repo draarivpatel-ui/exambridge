@@ -4544,18 +4544,6 @@
       }
     }
 
-    const publicAttempts = attempts.map(function publicAttempt(attempt) {
-      return {
-        kind: attempt.kind,
-        day: attempt.day,
-        description: attempt.description,
-        ok: attempt.ok,
-        deltaExamRecall: attempt.deltaExamRecall,
-        deltaWorstTopic: attempt.deltaWorstTopic,
-        error: attempt.error || null
-      };
-    });
-
     // Precompute which days were already at or above 85% of their effective cap before the
     // tweak, so the overload filter can detect when a candidate pushes a NEW day into overload.
     const overloadedDaysBefore = new Set();
@@ -4568,20 +4556,20 @@
       });
     }
 
-    const positive = attempts.filter(function isPositive(attempt) {
-      if (!attempt.ok || (attempt.deltaExamRecall <= EPSILON && attempt.deltaWorstTopic <= EPSILON)) {
-        return false;
+    // Annotate every attempt with the specific reason it was rejected, so the UI can
+    // report the actual failed criterion instead of a blanket "no recall gain".
+    function rejectionReasonFor(attempt) {
+      if (!attempt.ok) {
+        return attempt.error || "invalid workspace";
       }
-      // Overload honesty: for an overloaded-day bottleneck, the tweak must ACTUALLY REDUCE
-      // the flagged day's load (not merely leave it unchanged), and it must not push any
-      // other day into overload. Recovery spreads or reduces load; it never just moves the
-      // overload elsewhere or adds study time while claiming relief.
+      if (attempt.deltaExamRecall <= EPSILON && attempt.deltaWorstTopic <= EPSILON) {
+        return "no recall gain";
+      }
       if (isOverload && overloadedDayBeforeLoad != null && attempt.after && attempt.after.metrics.dailyLoads) {
         const afterLoad = attempt.after.metrics.dailyLoads[overloadedDay] || 0;
         if (afterLoad >= overloadedDayBeforeLoad - EPSILON) {
-          return false;
+          return "did not reduce overloaded day " + overloadedDay + " load";
         }
-        // No other day may newly cross the 85% effective-cap overload threshold.
         const loads = attempt.after.metrics.dailyLoads;
         for (let dayIndex = 0; dayIndex < loads.length; dayIndex += 1) {
           if (dayIndex === overloadedDay || overloadedDaysBefore.has(dayIndex)) {
@@ -4590,11 +4578,29 @@
           const cap = dailyCapMinutes(attempt.workspace, dayIndex);
           const load = loads[dayIndex] || 0;
           if (load > 0 && cap > 0 && load >= cap * 0.85 - EPSILON) {
-            return false;
+            return "pushed day " + dayIndex + " into overload";
           }
         }
       }
-      return true;
+      return null;
+    }
+
+    const publicAttempts = attempts.map(function publicAttempt(attempt) {
+      const rejectionReason = rejectionReasonFor(attempt);
+      return {
+        kind: attempt.kind,
+        day: attempt.day,
+        description: attempt.description,
+        ok: attempt.ok,
+        deltaExamRecall: attempt.deltaExamRecall,
+        deltaWorstTopic: attempt.deltaWorstTopic,
+        error: attempt.error || null,
+        rejectionReason: rejectionReason
+      };
+    });
+
+    const positive = attempts.filter(function isPositive(attempt) {
+      return rejectionReasonFor(attempt) === null;
     });
     positive.sort(function byBestDelta(a, b) {
       const scoreA = a.deltaExamRecall + a.deltaWorstTopic;
@@ -4987,8 +4993,10 @@
   // a course (for example Calculus to French), the built-in questions no longer match the
   // actual syllabus, so the session falls back cleanly to the transparent self-rated quiz
   // instead of asking calculus questions about a French course. Matching is case-insensitive
-  // and ignores surrounding whitespace. Topic-level names are not checked: the questions
-  // bind to topic IDs, and a topic rename does not change what the question asks.
+  // and ignores surrounding whitespace. Tested topic names are also checked: renaming
+  // "Limits and continuity" to "French vocabulary" breaks the syllabus match just like
+  // renaming the course itself, because the built-in questions no longer describe what
+  // the student actually studies under that topic label.
   const CALIBRATION_COURSE_LABELS = Object.freeze({
     calc: "Calculus",
     bio: "Biology",
@@ -5016,8 +5024,42 @@
     government: "Government"
   });
 
-  // Returns true when the course still carries its expected display name for the built-in
-  // concept checks. A renamed course breaks the match, and the session falls back to the
+  // Expected display names for each tested topic ID within each built-in concept-check
+  // course. Only topic IDs that at least one built-in question links to are listed;
+  // untested topics are never adjusted by calibration, so their names do not affect the
+  // syllabus match. A renamed tested topic (for example "Limits and continuity" becoming
+  // "French vocabulary") breaks the match and falls back to the self-rated quiz, because
+  // the built-in questions no longer describe what the student studies under that label.
+  const CALIBRATION_TOPIC_LABELS = Object.freeze({
+    calc: Object.freeze({ calc_limits: "Limits and continuity", calc_integrals: "Integration" }),
+    bio: Object.freeze({ bio_cells: "Cell structure", bio_genetics: "Genetics", bio_systems: "Body systems" }),
+    history: Object.freeze({ hist_sources: "Source analysis", hist_eras: "Era comparison" }),
+    cs: Object.freeze({ cs_complexity: "Algorithm complexity", cs_recursion: "Recursion", cs_data: "Data structures" }),
+    ap_calc: Object.freeze({ applications: "Applications of derivatives", series: "Infinite series" }),
+    ap_bio: Object.freeze({ cellular: "Cellular energetics", genetics: "Heredity and gene expression" }),
+    ap_us_history: Object.freeze({ periods: "Period synthesis" }),
+    ap_lang: Object.freeze({ rhetoric: "Rhetorical analysis", argument: "Argument essays", synthesis: "Synthesis sources" }),
+    ap_chem: Object.freeze({ acids: "Acids and bases", equilibrium: "Equilibrium systems", thermo: "Thermodynamics" }),
+    calc3: Object.freeze({ partial: "Partial derivatives", multiple: "Multiple integrals", vector: "Vector calculus" }),
+    ochem: Object.freeze({ mechanisms: "Reaction mechanisms", spectroscopy: "Spectroscopy", stereochem: "Stereochemistry" }),
+    data_structures: Object.freeze({ trees: "Balanced trees", hashing: "Hashing and amortization", heaps: "Heaps and priority queues" }),
+    physics: Object.freeze({ fields: "Electric fields", circuits: "Circuits" }),
+    stats: Object.freeze({ inference: "Inference intervals" }),
+    spanish: Object.freeze({ grammar: "Advanced grammar" }),
+    econ: Object.freeze({ markets: "Market structures", elasticity: "Elasticity" }),
+    health: Object.freeze({ physiology: "Exercise physiology" }),
+    accounting: Object.freeze({ ledgers: "Ledgers and adjusting entries", statements: "Financial statements" }),
+    psych: Object.freeze({ memory: "Memory systems" }),
+    algebra: Object.freeze({ eigen: "Eigenvalues and eigenvectors", spaces: "Vector spaces" }),
+    writing: Object.freeze({ reports: "Report structure", editing: "Editing for clarity" }),
+    physics2: Object.freeze({ magnetism: "Magnetic fields", circuits: "Circuits and resistance" }),
+    literature: Object.freeze({ poetry: "Poetry close reading", tragedy: "Tragedy and epic" }),
+    government: Object.freeze({ constitution: "Constitutional principles", courts: "Landmark court cases" })
+  });
+
+  // Returns true when the course still carries its expected display name and every tested
+  // topic still carries its expected display name for the built-in concept checks. A renamed
+  // course or a renamed tested topic breaks the match, and the session falls back to the
   // self-rated quiz rather than asking off-syllabus questions.
   function syllabusLabelsMatch(course) {
     const expectedName = Object.hasOwn(CALIBRATION_COURSE_LABELS, course.id) ? CALIBRATION_COURSE_LABELS[course.id] : null;
@@ -5025,7 +5067,19 @@
       return false;
     }
     const normalize = function norm(text) { return String(text || "").trim().toLowerCase(); };
-    return normalize(course.name) === normalize(expectedName);
+    if (normalize(course.name) !== normalize(expectedName)) {
+      return false;
+    }
+    const expectedTopics = Object.hasOwn(CALIBRATION_TOPIC_LABELS, course.id) ? CALIBRATION_TOPIC_LABELS[course.id] : null;
+    if (!expectedTopics) {
+      return true;
+    }
+    return course.topics.every(function topicNameMatches(topic) {
+      if (!Object.hasOwn(expectedTopics, topic.id)) {
+        return true;
+      }
+      return normalize(topic.name) === normalize(expectedTopics[topic.id]);
+    });
   }
 
   const CALIBRATION_CHECKS = Object.freeze({
@@ -5479,9 +5533,24 @@
   function buildCalibratedWorkspace(inputWorkspace, courseId, responses) {
     const workspace = normalizeWorkspace(inputWorkspace);
     const scored = scoreCalibration(workspace, courseId, responses);
-    // Fingerprint: course id plus the canonical JSON of the normalized responses. The same
-    // student submitting the same answers and confidence ratings produces the same string.
-    const fingerprint = courseId + ":" + stableHash(canonicalJSONStringify(responses));
+    // Fingerprint ASSESSED evidence only: the concept-check answers (or self-rated quiz
+    // score) plus the confidence ratings for TESTED topics. Untested topics are never
+    // adjusted by calibration, so changing only an untested topic's confidence must not
+    // produce a different fingerprint and must never grant a second mastery increase.
+    const session = buildCalibrationSession(workspace, courseId);
+    const testedTopicIds = new Set(session.testedTopicIds);
+    const assessedConfidence = Object.create(null);
+    if (responses && isPlainObject(responses.topicConfidence)) {
+      session.topics.forEach(function pickTested(topic) {
+        if (testedTopicIds.has(topic.topicId) && Object.hasOwn(responses.topicConfidence, topic.topicId)) {
+          assessedConfidence[topic.topicId] = responses.topicConfidence[topic.topicId];
+        }
+      });
+    }
+    const assessedEvidence = session.hasBuiltinChecks
+      ? { conceptAnswers: responses.conceptAnswers, topicConfidence: assessedConfidence }
+      : { selfQuizScore: responses.selfQuizScore, topicConfidence: assessedConfidence };
+    const fingerprint = courseId + ":" + stableHash(canonicalJSONStringify(assessedEvidence));
     const priorFingerprints = typeof workspace.meta.calibrationFingerprints === "string"
       ? workspace.meta.calibrationFingerprints.split(",").filter(Boolean)
       : [];
@@ -5505,8 +5574,16 @@
         topic.stability = result.adjustedStability;
       }
     });
-    // Record the fingerprint so an identical re-submission is detected and skipped.
-    const nextFingerprints = priorFingerprints.concat([fingerprint]).slice(-12);
+    // Record the fingerprint so an identical re-submission is detected and skipped. Bound
+    // the stored history by ACTUAL ENCODED LENGTH, not entry count: workspace meta strings
+    // are validated at 240 characters, so trimming by count alone lets 11+ long course ids
+    // overflow the limit and lock the course out of calibration. Keep the newest entries
+    // that fit within a safe budget under the 240-character ceiling.
+    const FINGERPRINT_HISTORY_CHAR_BUDGET = 200;
+    const nextFingerprints = priorFingerprints.concat([fingerprint]);
+    while (nextFingerprints.length > 1 && nextFingerprints.join(",").length > FINGERPRINT_HISTORY_CHAR_BUDGET) {
+      nextFingerprints.shift();
+    }
     next.meta.calibrationFingerprints = nextFingerprints.join(",");
     const validation = validateWorkspace(next);
     if (!validation.valid) {
@@ -5523,6 +5600,19 @@
         return;
       }
       map.set(block.courseId, (map.get(block.courseId) || 0) + block.minutes);
+    });
+    return map;
+  }
+
+  // Per-topic study minutes from a schedule result, keyed by "courseId::topicId".
+  function topicMinutesById(scheduleResult) {
+    const map = new Map();
+    scheduleResult.blocks.forEach(function accumulate(block) {
+      if (block.history) {
+        return;
+      }
+      const key = block.courseId + "::" + block.topicId;
+      map.set(key, (map.get(key) || 0) + block.minutes);
     });
     return map;
   }
@@ -5570,10 +5660,14 @@
     const afterSummary = calibrationPlanSummary(after);
     const beforeMinutes = courseMinutesById(before);
     const afterMinutes = courseMinutesById(after);
-    // Reallocation counts ONLY the course being calibrated. Other courses were never
-    // assessed, so attributing their minute deltas to "mastered" or "weak" topics would
-    // fabricate evidence. The per-course rows still show every course for transparency,
-    // but freed/absorbed totals come strictly from the calibrated course.
+    const beforeTopicMinutes = topicMinutesById(before);
+    const afterTopicMinutes = topicMinutesById(after);
+    // Per-course rows are shown for transparency across every course, but freed/absorbed
+    // totals are computed STRICTLY across TESTED topic IDs of the calibrated course.
+    // Netting at course level can fabricate a "mastered" saving: when every answer is
+    // wrong, tested topics gain minutes (lower stability needs more review) while untested
+    // topics lose minutes, and the course net can appear negative even though no tested
+    // topic was actually freed. Topic-level attribution makes that impossible.
     const reallocation = workspace.courses.map(function courseDelta(course) {
       const beforeMin = beforeMinutes.get(course.id) || 0;
       const afterMin = afterMinutes.get(course.id) || 0;
@@ -5586,11 +5680,30 @@
         assessed: course.id === courseId
       };
     });
-    const assessedReallocation = reallocation.filter(function onlyAssessed(entry) { return entry.assessed; });
-    const freedMinutes = assessedReallocation.reduce(function sumFreed(sum, entry) {
+    // Topic-level reallocation for the calibrated course only. Each tested topic's delta
+    // is computed independently; untested topics are excluded from freed/absorbed totals
+    // because they were never assessed.
+    const calibratedCourse = workspace.courses.find(function findCalibrated(item) { return item.id === courseId; });
+    const session = buildCalibrationSession(workspace, courseId);
+    const testedTopicIdSet = new Set(session.testedTopicIds);
+    const topicReallocation = calibratedCourse ? calibratedCourse.topics.map(function topicDelta(topic) {
+      const key = courseId + "::" + topic.id;
+      const beforeMin = beforeTopicMinutes.get(key) || 0;
+      const afterMin = afterTopicMinutes.get(key) || 0;
+      return {
+        topicId: topic.id,
+        topicName: topic.name,
+        beforeMinutes: beforeMin,
+        afterMinutes: afterMin,
+        deltaMinutes: afterMin - beforeMin,
+        tested: testedTopicIdSet.has(topic.id)
+      };
+    }) : [];
+    const testedTopicReallocation = topicReallocation.filter(function onlyTested(entry) { return entry.tested; });
+    const freedMinutes = testedTopicReallocation.reduce(function sumFreed(sum, entry) {
       return sum + Math.max(0, -entry.deltaMinutes);
     }, 0);
-    const absorbedMinutes = assessedReallocation.reduce(function sumAbsorbed(sum, entry) {
+    const absorbedMinutes = testedTopicReallocation.reduce(function sumAbsorbed(sum, entry) {
       return sum + Math.max(0, entry.deltaMinutes);
     }, 0);
     // Sleep-guard invariant: every block in the calibrated plan still ends by the sleep
@@ -5644,6 +5757,7 @@
       }),
       reallocation: {
         courses: reallocation,
+        topics: topicReallocation,
         freedMinutes,
         absorbedMinutes,
         netMinutes: afterSummary.totalMinutes - beforeSummary.totalMinutes

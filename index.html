@@ -180,6 +180,7 @@
       </div>
       <div id="heatmap-container" class="heatmap-container" role="img" aria-label="Daily cognitive load heatmap for the exam week"></div>
       <div id="heatmap-legend" class="heatmap-legend" aria-hidden="true"></div>
+      <div id="daily-breakdown-table" class="daily-breakdown-table"></div>
     </section>
 
     <section class="paper-card calibration-panel" aria-labelledby="calibration-title">
@@ -217,7 +218,10 @@
             <span class="canvas-hint">Select a day to inspect it</span>
           </div>
           <canvas id="timeline-canvas" class="wide-canvas" height="520" role="img" tabindex="0" aria-label="Day-by-day finals timeline with study blocks, exam markers, and load bars. Use left and right arrow keys to inspect days."></canvas>
-          <div id="day-inspector" class="day-inspector" aria-live="polite">Choose a day column to inspect its study blocks.</div>
+          <div class="day-inspector-row">
+            <div id="day-inspector" class="day-inspector" aria-live="polite">Choose a day column to inspect its study blocks.</div>
+            <a href="#day-inspector" id="jump-to-next-block" class="jump-to-next-block" hidden>Jump to Next Block</a>
+          </div>
         </section>
 
         <section class="paper-card visual-card" aria-labelledby="curve-title">
@@ -271,6 +275,7 @@
             <button type="button" id="download-markdown-button">Markdown brief</button>
             <button type="button" id="copy-markdown-button">Copy brief</button>
             <button type="button" id="copy-share-link-button">Copy share link</button>
+            <span class="share-privacy-warning">Share links carry your full plan, roster, and schedule inside the URL fragment. Anyone with the link can decode it. Share only inside a trusted pod.</span>
             <button type="button" id="print-button">Print brief</button>
             <button type="button" id="export-json-button">Export JSON</button>
             <button type="button" class="danger-button" id="reset-button">Reset planner</button>

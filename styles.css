@@ -637,6 +637,70 @@ html[data-theme="dark"] button.strategy-button.active {
   padding-left: 1.1rem;
 }
 
+.day-inspector-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.jump-to-next-block {
+  align-self: flex-start;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--primary);
+  text-decoration: underline;
+  padding: 0.35rem 0.6rem;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+}
+
+.daily-breakdown-table {
+  margin-top: 0.8rem;
+  overflow-x: auto;
+}
+
+.daily-breakdown-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+
+.daily-breakdown-table th,
+.daily-breakdown-table td {
+  padding: 0.3rem 0.5rem;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.daily-breakdown-table th {
+  font-weight: 700;
+  color: var(--ink);
+  border-bottom: 2px solid var(--border-strong);
+}
+
+.daily-breakdown-table td {
+  color: var(--muted);
+}
+
+.share-privacy-warning {
+  display: block;
+  font-size: 0.75rem;
+  color: var(--muted);
+  max-width: 32rem;
+  line-height: 1.4;
+  margin-top: 0.25rem;
+}
+
+.pod-independence-note {
+  font-size: 0.78rem;
+  color: var(--muted);
+  font-style: italic;
+  margin: 0 0 0.5rem;
+  line-height: 1.4;
+}
+
 .pod-match-list {
   margin-top: 0.7rem;
   color: var(--ink);
@@ -1586,10 +1650,12 @@ html[data-theme="dark"] button.shock-toggle.active {
   color: var(--muted);
 }
 
-/* The scale row shares the exact same grid template as the data rows, so the 0/50/100%
-   labels sit in the same column and width as the plot SVGs. The labels container matches
-   the SVG xFor padding: xFor(0)=8 and xFor(1)=192 on a 200-wide viewBox, which is 4% inset
-   on each side. */
+/* The scale row shares the exact same grid template as the data rows, including the
+   3.5rem bias column, so the plot column occupies identical width in both. The labels
+   container matches the SVG coordinate system exactly: the SVG maps xFor(v) = v * 184 + 8
+   on a 200-wide viewBox, so 0% sits at 4%, 50% at 50%, and 100% at 96% of the plot width.
+   Each label is absolutely positioned at its exact coordinate and centered with
+   translateX(-50%), so |dotX - labelX| is 0 at every viewport width. */
 .calibration-strip-scale-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(120px, 200px) auto;
@@ -1600,19 +1666,32 @@ html[data-theme="dark"] button.shock-toggle.active {
 
 .calibration-strip-scale-labels {
   grid-column: 2;
-  display: flex;
-  justify-content: space-between;
+  position: relative;
   width: 100%;
   max-width: 200px;
-  padding: 0 4%;
-  box-sizing: border-box;
+  height: 1rem;
   font-size: 0.7rem;
   color: var(--muted);
 }
 
-.calibration-strip-scale-spacer,
-.calibration-strip-scale-bias-spacer {
+.calibration-strip-scale-labels span {
+  position: absolute;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+.calibration-strip-scale-labels span:nth-child(1) { left: 4%; }
+.calibration-strip-scale-labels span:nth-child(2) { left: 50%; }
+.calibration-strip-scale-labels span:nth-child(3) { left: 96%; }
+
+.calibration-strip-scale-spacer {
   min-width: 0;
+}
+
+/* The bias spacer reserves the EXACT same 3.5rem as the data-row bias column, so the
+   plot column starts at the identical x offset in the scale row and every data row. */
+.calibration-strip-scale-bias-spacer {
+  min-width: 3.5rem;
 }
 
 /* At narrow viewports the three-column grid would crush the topic name to zero width.
@@ -1659,14 +1738,14 @@ html[data-theme="dark"] button.shock-toggle.active {
   }
 
   /* The scale labels align with the plot column (column 1), matching the plot SVG width,
-     so the 50% label sits directly under the 50% dot position. */
+     so each label sits directly under its exact SVG dot coordinate. */
   .calibration-strip-scale-labels {
     grid-area: labels;
     grid-column: 1;
     max-width: none;
-    padding: 0 4%;
   }
 
+  /* Match the mobile data-row bias column width exactly (3rem). */
   .calibration-strip-scale-bias-spacer {
     grid-area: bias-spacer;
     min-width: 3rem;

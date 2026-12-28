@@ -917,7 +917,7 @@ test("Sol review: full-width CSV formula prefixes and Markdown brackets are neut
 test("Sol review: service worker only deletes its own older caches", async function () {
   const swCode = readFileSync(path.join(projectRoot, "sw.js"), "utf8");
   const currentName = /CACHE_PREFIX\s*=\s*"([^"]+)"/.exec(swCode)[1] + /CACHE_NAME\s*=\s*CACHE_PREFIX\s*\+\s*"([^"]+)"/.exec(swCode)[1];
-  equal(currentName, "exambridge-cache-v19", "core asset changes ship in a bumped service-worker cache");
+  equal(currentName, "exambridge-cache-v20", "core asset changes ship in a bumped service-worker cache");
   const listeners = {};
   const deleted = [];
   const fakeCaches = {
@@ -3472,10 +3472,10 @@ test("v15 regression: the check-in and heatmap HTML elements exist and are wired
   ok(/<button type="button" id="undo-missed-day-button"/.test(html), "undo is a real button");
 });
 
-test("v19 regression: the service worker cache is bumped to v19", function () {
+test("v20 regression: the service worker cache is bumped to v20", function () {
   const sw = readFileSync(path.join(projectRoot, "sw.js"), "utf8");
-  ok(/CACHE_PREFIX \+ "v19"/.test(sw), "sw.js cache name is exambridge-cache-v19");
-  ok(!/"v18"/.test(sw), "sw.js no longer references v18");
+  ok(/CACHE_PREFIX \+ "v20"/.test(sw), "sw.js cache name is exambridge-cache-v20");
+  ok(!/"v19"/.test(sw), "sw.js no longer references v19");
 });
 
 test("v15 regression: the check-in and heatmap styles keep narrow viewports and touch targets", function () {
@@ -3919,19 +3919,26 @@ test("v16: simulateCalibration reallocation reports hours freed and absorbed per
   const result = engine.simulateCalibration(workspace, "calc", responses, "spaced_optimal");
   ok(result.reallocation, "reallocation is present");
   equal(result.reallocation.courses.length, workspace.courses.length, "reallocation covers every course");
-  // v19: freed + absorbed accounting counts ONLY the assessed course. Other courses were
-  // never assessed, so their deltas must not be attributed to mastered or weak topics.
+  // v20: freed + absorbed accounting counts ONLY tested topics of the assessed course.
+  // Course-level netting can fabricate a "mastered" saving when tested topics gain minutes
+  // while untested topics lose them. Topic-level attribution makes that impossible.
   const assessed = result.reallocation.courses.filter(function onlyAssessed(c) { return c.assessed; });
   equal(assessed.length, 1, "exactly one course is marked assessed");
   equal(assessed[0].courseId, "calc", "the assessed course is the calibrated one");
-  const manualFreed = assessed.reduce(function sum(s, c) { return s + Math.max(0, -c.deltaMinutes); }, 0);
-  const manualAbsorbed = assessed.reduce(function sum(s, c) { return s + Math.max(0, c.deltaMinutes); }, 0);
-  equal(result.reallocation.freedMinutes, manualFreed, "freed minutes match manual sum over assessed course only");
-  equal(result.reallocation.absorbedMinutes, manualAbsorbed, "absorbed minutes match manual sum over assessed course only");
+  ok(Array.isArray(result.reallocation.topics), "topic-level reallocation is present");
+  const testedTopics = result.reallocation.topics.filter(function onlyTested(t) { return t.tested; });
+  ok(testedTopics.length > 0, "at least one tested topic has reallocation data");
+  const manualFreed = testedTopics.reduce(function sum(s, t) { return s + Math.max(0, -t.deltaMinutes); }, 0);
+  const manualAbsorbed = testedTopics.reduce(function sum(s, t) { return s + Math.max(0, t.deltaMinutes); }, 0);
+  equal(result.reallocation.freedMinutes, manualFreed, "freed minutes match manual sum over tested topics only");
+  equal(result.reallocation.absorbedMinutes, manualAbsorbed, "absorbed minutes match manual sum over tested topics only");
   // Net minutes equals the total delta.
   equal(result.reallocation.netMinutes, result.after.totalMinutes - result.before.totalMinutes, "net minutes equal the total delta");
   result.reallocation.courses.forEach(function checkCourse(course) {
     equal(course.deltaMinutes, course.afterMinutes - course.beforeMinutes, course.courseId + ": delta is after minus before");
+  });
+  result.reallocation.topics.forEach(function checkTopic(topic) {
+    equal(topic.deltaMinutes, topic.afterMinutes - topic.beforeMinutes, topic.topicId + ": delta is after minus before");
   });
 });
 
@@ -4716,6 +4723,200 @@ test("v19 P2-5: hand-calculated optimal schedule on a tiny instance", function (
   dayMinutes.forEach(function checkCap(minutes, day) {
     ok(minutes <= 90, "day " + day + " respects the 90-minute cap (" + minutes + ")");
   });
+});
+
+// v20 Astra re-audit regression tests.
+
+test("v20 Astra #5: hand-calculated exact schedule on a tiny instance", function () {
+  // One course, one topic, one 60-minute window on day 0, 30-minute blocks, cap 60.
+  // Hand calculation: exactly two 30-minute blocks fit, starting at 08:00 and 08:30.
+  const workspace = engine.normalizeWorkspace({
+    meta: { startDate: "2026-05-18" },
+    settings: {
+      blockMinutes: 30,
+      maxDailyStudyMinutes: 60,
+      sleepGuardHours: 8,
+      morningHour: 6,
+      minSpacingMinutes: 0,
+      cramWindowHours: 24,
+      examHour: 9
+    },
+    courses: [{
+      id: "c1",
+      name: "Course One",
+      shortName: "C1",
+      examDay: 1,
+      examHour: 9,
+      weight: 1,
+      targetRecall: 0.8,
+      topics: [
+        { id: "t1", name: "Topic One", difficulty: 5, stability: 1, weight: 1, lastReviewDay: 0 }
+      ]
+    }],
+    availability: [
+      { day: 0, maxMinutes: 60, windows: [{ start: 8, end: 9 }] }
+    ],
+    blocked: [],
+    pod: { students: [] }
+  });
+  const result = engine.scheduleWorkspace(workspace, "spaced_optimal");
+  const day0Blocks = result.blocks.filter(function onDay0(b) { return b.day === 0 && !b.history; });
+  equal(day0Blocks.length, 2, "exactly two 30-minute blocks fit in the 60-minute window");
+  equal(day0Blocks[0].startMin, 480, "first block starts at 08:00 (480 minutes)");
+  equal(day0Blocks[0].endMin, 510, "first block ends at 08:30 (510 minutes)");
+  equal(day0Blocks[1].startMin, 510, "second block starts at 08:30 (510 minutes)");
+  equal(day0Blocks[1].endMin, 540, "second block ends at 09:00 (540 minutes)");
+  equal(day0Blocks[0].topicId, "t1", "first block is for topic t1");
+  equal(day0Blocks[1].topicId, "t1", "second block is for topic t1");
+  equal(day0Blocks[0].minutes, 30, "first block is exactly 30 minutes");
+  equal(day0Blocks[1].minutes, 30, "second block is exactly 30 minutes");
+});
+
+test("v20 Astra #1: four-to-three Integration Check-In reports exact missed/recovered/lost", function () {
+  // Reproducible case from the Astra re-audit: start from the four-person preset, keep
+  // only Calculus (first two topics) and Biology (all three), exam days 3 and 4 at 13:00.
+  // Day 0 has a 45-minute cap; days 1-3 have 360-minute caps with one window each.
+  // Simulating day 0 missed must report 45 missed, 0 recovered, 45 lost, 45 extra.
+  const preset = presets.getPreset("study_pod_four");
+  const workspace = engine.normalizeWorkspace({
+    meta: { startDate: preset.meta.startDate },
+    settings: {
+      blockMinutes: 45,
+      maxDailyStudyMinutes: 270,
+      sleepGuardHours: 8,
+      morningHour: 6.5,
+      minSpacingMinutes: 420,
+      cramWindowHours: 30,
+      examHour: 13
+    },
+    courses: [
+      {
+        id: "calc",
+        name: "Calculus",
+        shortName: "Calc",
+        examDay: 3,
+        examHour: 13,
+        weight: 1.15,
+        targetRecall: 0.83,
+        topics: [
+          { id: "calc_limits", name: "Limits and continuity", difficulty: 5, stability: 3, weight: 1, lastReviewDay: -1 },
+          { id: "calc_integrals", name: "Integration", difficulty: 2, stability: 0.1, weight: 1, lastReviewDay: 0 }
+        ]
+      },
+      {
+        id: "bio",
+        name: "Biology",
+        shortName: "Bio",
+        examDay: 4,
+        examHour: 13,
+        weight: 1.05,
+        targetRecall: 0.82,
+        topics: [
+          { id: "bio_cells", name: "Cell structure", difficulty: 6, stability: 40, weight: 1, lastReviewDay: -1 },
+          { id: "bio_genetics", name: "Genetics", difficulty: 6, stability: 0.3, weight: 1, lastReviewDay: 0 },
+          { id: "bio_systems", name: "Body systems", difficulty: 1, stability: 3, weight: 1, lastReviewDay: 0 }
+        ]
+      }
+    ],
+    availability: [
+      { day: 0, maxMinutes: 45, windows: [{ start: 21, end: 21.75 }] },
+      { day: 1, maxMinutes: 360, windows: [{ start: 8, end: 11 }] },
+      { day: 2, maxMinutes: 360, windows: [{ start: 8, end: 11 }] },
+      { day: 3, maxMinutes: 360, windows: [{ start: 8, end: 16 }] }
+    ],
+    blocked: [],
+    pod: { students: [] }
+  });
+  const preview = engine.simulateMissedDay(workspace, 0, "spaced_optimal");
+  equal(preview.ok, true, "missed-day simulation succeeds");
+  equal(preview.missedMinutes, 45, "exactly 45 minutes missed on day 0");
+  equal(preview.missedBlockCount, 1, "exactly 1 block missed on day 0");
+  equal(preview.recoveredMinutes, 0, "zero minutes recovered (spacing prevents rescheduling)");
+  equal(preview.lostMinutes, 45, "all 45 missed minutes are lost");
+  equal(preview.extraScheduledMinutes, 45, "45 extra minutes scheduled beyond matched recovery");
+});
+
+test("v20 Astra #2: 12+ consecutive calibration submissions never overflow the 240-char meta limit", function () {
+  const workspace = presets.getPreset("study_pod_four");
+  let current = workspace;
+  // Submit 15 calibrations with varying confidence to generate 15 distinct fingerprints.
+  for (let i = 0; i < 15; i += 1) {
+    const confidence = 0.05 * (i + 1);
+    const responses = {
+      conceptAnswers: [0, 1, 0],
+      topicConfidence: { calc_limits: confidence, calc_integrals: confidence, calc_series: confidence }
+    };
+    const applied = engine.applyCalibration(current, "calc", responses, "spaced_optimal");
+    equal(applied.ok, true, "submission " + (i + 1) + " succeeds");
+    current = applied.workspace;
+    const fingerprints = current.meta.calibrationFingerprints || "";
+    ok(fingerprints.length <= 240, "submission " + (i + 1) + ": fingerprint history is " + fingerprints.length + " chars (<= 240)");
+    // The workspace must still validate after every submission.
+    const validation = engine.validateWorkspace(current);
+    equal(validation.valid, true, "submission " + (i + 1) + ": workspace still validates");
+  }
+});
+
+test("v20 Astra #2: renamed tested topic falls back to self-rated quiz", function () {
+  const workspace = presets.getPreset("study_pod_four");
+  // Rename the tested topic "Limits and continuity" to "French vocabulary".
+  const renamed = JSON.parse(JSON.stringify(workspace));
+  const calc = renamed.courses.find(function findCalc(c) { return c.id === "calc"; });
+  const limits = calc.topics.find(function findLimits(t) { return t.id === "calc_limits"; });
+  limits.name = "French vocabulary";
+  const session = engine.buildCalibrationSession(renamed, "calc");
+  equal(session.hasBuiltinChecks, false, "renamed tested topic breaks the syllabus match");
+  equal(session.checks.length, 0, "no built-in checks are served for the renamed topic");
+  // The self-rated quiz path must work and label the source honestly.
+  const responses = { selfQuizScore: 0.75, topicConfidence: { calc_limits: 0.5, calc_integrals: 0.5, calc_series: 0.5 } };
+  const scored = engine.scoreCalibration(renamed, "calc", responses);
+  equal(scored.verifiedSource, "self_rated_quiz", "verified source is self_rated_quiz after topic rename");
+  equal(scored.hasBuiltinChecks, false, "scored result confirms no built-in checks");
+});
+
+test("v20 Astra #2: changing only an untested topic confidence does not compound mastery", function () {
+  const workspace = presets.getPreset("study_pod_four");
+  // First submission: perfect answers, all confidence at 50%.
+  const first = engine.applyCalibration(workspace, "calc", {
+    conceptAnswers: [0, 1, 0],
+    topicConfidence: { calc_limits: 0.5, calc_integrals: 0.5, calc_series: 0.5 }
+  }, "spaced_optimal");
+  equal(first.ok, true, "first calibration applies");
+  equal(first.alreadyApplied, false, "first submission is not a repeat");
+  const limitsAfterFirst = first.workspace.courses.find(function f(c) { return c.id === "calc"; })
+    .topics.find(function f(t) { return t.id === "calc_limits"; }).stability;
+  // Second submission: identical assessed evidence, but untested Series confidence changed
+  // from 50% to 55%. The fingerprint covers assessed evidence only, so this must be
+  // detected as already applied and must NOT change any stability.
+  const second = engine.applyCalibration(first.workspace, "calc", {
+    conceptAnswers: [0, 1, 0],
+    topicConfidence: { calc_limits: 0.5, calc_integrals: 0.5, calc_series: 0.55 }
+  }, "spaced_optimal");
+  equal(second.alreadyApplied, true, "changing only untested confidence is detected as already applied");
+  const limitsAfterSecond = second.workspace.courses.find(function f(c) { return c.id === "calc"; })
+    .topics.find(function f(t) { return t.id === "calc_limits"; }).stability;
+  equal(limitsAfterSecond, limitsAfterFirst, "Limits stability is unchanged on the repeat submission");
+});
+
+test("v20 Astra #2: all-wrong B/A/B answers never report freed minutes from mastered topics", function () {
+  const workspace = presets.getPreset("study_pod_four");
+  // calc correct answers are [0, 1, 0]. Answer [1, 0, 1] (B/A/B) gets every question wrong.
+  // All tested topics become overconfident (confidence 50% vs verified 0%), which LOWERS
+  // their stability and causes the optimizer to schedule MORE time for them, not less.
+  // Topic-level attribution must report 0 freed minutes because no tested topic lost time.
+  const result = engine.simulateCalibration(workspace, "calc", {
+    conceptAnswers: [1, 0, 1],
+    topicConfidence: { calc_limits: 0.5, calc_integrals: 0.5, calc_series: 0.5 }
+  }, "spaced_optimal");
+  equal(result.ok, true, "simulation succeeds");
+  const testedTopics = result.reallocation.topics.filter(function onlyTested(t) { return t.tested; });
+  ok(testedTopics.length > 0, "tested topics have reallocation data");
+  // Every tested topic either gained minutes or stayed flat; none can have lost minutes
+  // when all answers are wrong (lower stability means more scheduled review).
+  testedTopics.forEach(function checkTested(topic) {
+    ok(topic.deltaMinutes >= 0, topic.topicId + " gained or kept minutes (" + topic.deltaMinutes + "), never freed");
+  });
+  equal(result.reallocation.freedMinutes, 0, "zero minutes freed from mastered topics when all answers are wrong");
 });
 
 after(function printAssertionCount() {
