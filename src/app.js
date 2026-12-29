@@ -107,6 +107,10 @@
     applyShockButton: document.getElementById("apply-shock-button"),
     clearShockButton: document.getElementById("clear-shock-button"),
     shockStatus: document.getElementById("shock-status"),
+    stressCompareButton: document.getElementById("stress-compare-button"),
+    stressResetButton: document.getElementById("stress-reset-button"),
+    stressResults: document.getElementById("stress-results"),
+    stressStatus: document.getElementById("stress-status"),
     copyShareLinkButton: document.getElementById("copy-share-link-button"),
     shareLinkOutput: document.getElementById("share-link-output"),
     shareStatus: document.getElementById("share-status"),
@@ -179,6 +183,11 @@
   // computed against. Apply shock refuses to commit when the live inputs have changed
   // since the preview was generated, so a stale preview can never overwrite a newer edit.
   let shockPreviewSnapshot = { workspaceJSON: "", strategy: "" };
+  // Stress-test comparator (v22): whether it is open, its latest results, and the applied
+  // scenario with the baseline workspace that one-click reset restores.
+  let stressOpen = false;
+  let stressComparison = null;
+  let stressTest = null;
   // A decoded #plan= share link waiting for the student to load or dismiss it.
   let pendingPlanShare = null;
   // Bottleneck advisor (v14): the latest analysis and recovery preview for the active
@@ -318,6 +327,7 @@
           state.curveCourse = stored.curveCourse;
         }
         state.workspace = decision.workspace || defaultWorkspace();
+        stressTest = decision.workspace ? readStoredStressTest(stored.stressTest) : null;
       } else {
         state.workspace = defaultWorkspace();
       }
@@ -349,6 +359,8 @@
           strategy: state.strategy,
           presetId: state.presetId,
           curveCourse: state.curveCourse,
+          // Left out of the saved JSON entirely unless a stress test is applied.
+          stressTest: stressTest || undefined,
           // Only an explicit toggle choice is persisted; an OS-followed theme stays
           // unstored so the next boot keeps following the OS preference.
           theme: state.themeOverride ? state.theme : null
@@ -388,6 +400,7 @@
     // stale scored calibration or shock preview must never be applicable.
     checkinPreview = null;
     checkinPreviewSnapshot = { workspaceJSON: "", day: -1, strategy: "" };
+    stressComparison = null;
     // v21 P1-4: a stale shock preview must never overwrite a newer cap or availability
     // edit. Clear the selection and preview synchronously so the Apply button disables
     // before the debounced recompute fires.
@@ -527,6 +540,7 @@
       renderCheckinPanel();
       renderHeatmap();
       renderCalibrationPanel();
+      refreshStressPanel();
       return;
     }
     state.workspace = validation.workspace;
@@ -557,6 +571,7 @@
     renderCheckinPanel();
     renderHeatmap();
     renderCalibrationPanel();
+    refreshStressPanel();
     renderPrintBrief();
     if (renderEditors) {
       renderCourseEditor();
@@ -2451,6 +2466,179 @@
     elements.shockStatus.textContent = "Stress test cleared. Your workspace was never changed.";
   }
 
+  // Stress-Test Comparator (v22). Runs only when the student opens it, so boot is unchanged.
+  // While a scenario is applied, the comparison and the reset both keep using the baseline
+  // plan from before it. That baseline is saved beside the workspace, so the one-click reset
+  // also survives a reload.
+  function stressTestWasEdited() {
+    const applied = engine.applyStressScenario(stressTest.baseline, stressTest.id);
+    return !applied.ok || engine.canonicalJSONStringify(applied.workspace) !== engine.canonicalJSONStringify(state.workspace);
+  }
+
+  function readStoredStressTest(stored) {
+    if (!stored || !engine.STRESS_SCENARIOS.some(function match(def) { return def.id === stored.id; })) {
+      return null;
+    }
+    const baseline = engine.validateWorkspace(stored.baseline);
+    return baseline.valid ? { id: stored.id, baseline: baseline.workspace } : null;
+  }
+
+  function stressChangeText(scenario) {
+    const dayList = scenario.days.map(dayLabel).join(", ");
+    if (scenario.id === "flu_outage") {
+      return "No study on " + dayList;
+    }
+    if (scenario.id === "club_crunch") {
+      return "35% less daily capacity on " + dayList;
+    }
+    return scenario.courseName + " exam moves from " + dayLabel(scenario.fromDay) + " to " + dayLabel(scenario.toDay);
+  }
+
+  function stressSparklineHtml(plan, baseline, peak) {
+    const count = baseline.dailyMinutes.length;
+    function points(minutes) {
+      return baseline.dailyMinutes.map(function point(unused, day) {
+        return (4 + day * 192 / Math.max(1, count - 1)).toFixed(1) + "," + (44 - (minutes[day] || 0) / peak * 38).toFixed(1);
+      }).join(" ");
+    }
+    const label = "Study minutes per day: " + baseline.dailyMinutes.map(function dayText(unused, day) {
+      return dayLabel(day) + " " + (plan.dailyMinutes[day] || 0);
+    }).join(", ");
+    return "<svg class='stress-spark' viewBox='0 0 200 48' preserveAspectRatio='none' role='img' aria-label='" + escapeHtml(label) + "'>" +
+      "<polyline class='stress-spark-base' points='" + points(baseline.dailyMinutes) + "'></polyline>" +
+      (plan === baseline ? "" : "<polyline class='stress-spark-plan' points='" + points(plan.dailyMinutes) + "'></polyline>") + "</svg>";
+  }
+
+  function stressRowHtml(label, value, swatch) {
+    return "<div class='stress-row'><dt>" + (swatch ? "<span class='stress-swatch stress-" + swatch + "' aria-hidden='true'></span>" : "") +
+      escapeHtml(label) + "</dt><dd>" + escapeHtml(value) + "</dd></div>";
+  }
+
+  function stressFloorHtml(plan) {
+    return "<div class='stress-floor'><strong>" + percent(plan.worstTopicRecallPercent) + "</strong>" +
+      "<span>Weak-topic mastery floor (" + escapeHtml(plan.weakestTopicName) + ")</span></div>";
+  }
+
+  function stressScenarioHtml(scenario, baseline, peak, locked) {
+    const active = Boolean(stressTest && stressTest.id === scenario.id);
+    const head = "<article class='stress-card" + (active ? " is-applied" : "") + "'><h3>" + escapeHtml(scenario.label) + "</h3>";
+    if (!scenario.ok) {
+      return head + "<p class='stress-change'>Cannot run on this plan: " + escapeHtml(scenario.error) + ".</p></article>";
+    }
+    function part(name, minutes) {
+      return minutes > 0 ? "<span class='stress-" + name + "' style='flex-grow:" + minutes + "'></span>" : "";
+    }
+    return head + stressFloorHtml(scenario) +
+      stressSparklineHtml(scenario, baseline, peak) +
+      "<p class='stress-change'>" + escapeHtml(stressChangeText(scenario)) + "</p>" +
+      "<div class='stress-bar' aria-hidden='true'>" + part("kept", scenario.keptMinutes) + part("moved", scenario.rescheduledMinutes) + part("uncovered", scenario.uncoveredMinutes) + "</div>" +
+      "<dl class='stress-rows'>" +
+      stressRowHtml("Kept in the same slot", scenario.keptMinutes + " min", "kept") +
+      stressRowHtml("Rescheduled study", scenario.rescheduledMinutes + " min", "moved") +
+      stressRowHtml("Uncovered risk", scenario.uncoveredMinutes + " min", "uncovered") +
+      (scenario.addedMinutes > 0 ? stressRowHtml("Extra review added", scenario.addedMinutes + " min") : "") +
+      stressRowHtml("New study time", scenario.totalMinutes + " min") +
+      stressRowHtml("Mastery floor change", signedPercent(scenario.deltas.worstTopicRecallPercent)) +
+      stressRowHtml("Exam-day recall", percent(scenario.examRecallPercent) + " (" + signedPercent(scenario.deltas.examRecallPercent) + ")") +
+      "</dl><button type='button' class='primary-button stress-apply' data-stress='" + scenario.id + "' aria-label='" +
+      escapeHtml((active ? "Applied: " : "Simulate & Apply to Workspace: ") + scenario.label) + "'" + (active || locked ? " disabled" : "") + ">" +
+      (active ? "Applied" : "Simulate &amp; Apply to Workspace") + "</button></article>";
+  }
+
+  function renderStressPanel() {
+    const usable = !draftInvalid && Boolean(lastValidWorkspace);
+    elements.stressCompareButton.disabled = !usable && !stressOpen;
+    elements.stressCompareButton.textContent = stressOpen ? "Hide comparison" : "Compare 3 disruptions";
+    elements.stressCompareButton.setAttribute("aria-expanded", stressOpen ? "true" : "false");
+    const edited = Boolean(stressTest) && stressTestWasEdited();
+    elements.stressResetButton.hidden = !stressTest;
+    // Reset goes back to the plan from before the stress test, so say it first when that
+    // would also drop edits made since.
+    elements.stressResetButton.textContent = edited ? "Reset to baseline and drop later edits" : "Reset to baseline";
+    elements.stressStatus.textContent = stressTest ? stressLabel(stressTest.id) + " is applied. Every panel shows the re-planned week." : "";
+    elements.stressResults.hidden = !stressOpen;
+    if (!stressOpen) {
+      elements.stressResults.innerHTML = "";
+      return;
+    }
+    if (!stressComparison) {
+      elements.stressResults.innerHTML = "<p class='shock-empty'>Fix the highlighted entries to compare disruptions.</p>";
+      return;
+    }
+    const baseline = stressComparison.baseline;
+    const peak = Math.max.apply(null, stressComparison.scenarios.reduce(function gather(list, scenario) {
+      return scenario.ok ? list.concat(scenario.dailyMinutes) : list;
+    }, baseline.dailyMinutes.concat([1])));
+    elements.stressResults.innerHTML = "<div class='stress-grid'><article class='stress-card'><h3>Baseline</h3>" +
+      stressFloorHtml(baseline) + stressSparklineHtml(baseline, baseline, peak) +
+      "<p class='stress-change'>" + (stressTest ? "Your plan before the stress test" : "Your current plan") + "</p>" +
+      "<dl class='stress-rows'>" + stressRowHtml("Study time", baseline.totalMinutes + " min") +
+      stressRowHtml("Exam-day recall", percent(baseline.examRecallPercent)) + "</dl></article>" +
+      stressComparison.scenarios.map(function cardFor(scenario) {
+        return stressScenarioHtml(scenario, baseline, peak, edited);
+      }).join("") + "</div><p class='stress-key'><span class='stress-key-line' aria-hidden='true'></span>Study minutes per day" +
+      "<span class='stress-key-line is-base' aria-hidden='true'></span>Baseline</p>";
+  }
+
+  // Called on open, on every recompute, and on strategy changes, so an open comparison always
+  // describes the plan on screen.
+  function refreshStressPanel() {
+    stressComparison = null;
+    if (stressOpen && !draftInvalid && lastValidWorkspace) {
+      stressComparison = engine.compareStressScenarios(stressTest ? stressTest.baseline : state.workspace, state.strategy);
+    }
+    renderStressPanel();
+  }
+
+  function toggleStressPanel() {
+    stressOpen = !stressOpen;
+    refreshStressPanel();
+  }
+
+  function commitStressWorkspace(workspace) {
+    window.clearTimeout(refreshTimer);
+    state.workspace = workspace;
+    progressNote = "";
+    shockSelection = [];
+    markUserEdit();
+    renderCourseEditor();
+    renderPodEditor();
+    recompute(false);
+  }
+
+  function stressLabel(id) {
+    return engine.STRESS_SCENARIOS.find(function match(def) { return def.id === id; }).label;
+  }
+
+  function handleStressApply(event) {
+    const button = event.target.closest("button[data-stress]");
+    // An edit clears the comparison at once and the debounced recompute rebuilds it, so a
+    // scenario can never be applied over an edit it was not computed from.
+    if (!button || !stressComparison || (stressTest && stressTestWasEdited())) {
+      return;
+    }
+    const baseline = stressTest ? stressTest.baseline : engine.normalizeWorkspace(state.workspace);
+    const applied = engine.applyStressScenario(baseline, button.dataset.stress);
+    if (!applied.ok) {
+      return;
+    }
+    stressTest = { id: button.dataset.stress, baseline };
+    commitStressWorkspace(applied.workspace);
+    elements.stressResetButton.focus();
+  }
+
+  function resetStressTest() {
+    if (!stressTest) {
+      return;
+    }
+    const edited = stressTestWasEdited();
+    const baseline = stressTest.baseline;
+    stressTest = null;
+    commitStressWorkspace(baseline);
+    elements.stressStatus.textContent = "Baseline restored exactly." + (edited ? " Edits made during the stress test were dropped." : "");
+    elements.stressCompareButton.focus();
+  }
+
   function bottleneckTypeLabel(type) {
     if (type === "under_reviewed_high_weight") {
       return "Under-reviewed high-weight exam";
@@ -3810,6 +3998,7 @@
     if (button.dataset.planAction === "load" && pendingPlanShare.valid) {
       // decodePlanShare already returned a fresh, strictly validated copy owned by this load.
       state.workspace = pendingPlanShare.workspace;
+      stressTest = null;
       state.presetId = typeof state.workspace.meta.presetId === "string" && presets.factories[state.workspace.meta.presetId] ? state.workspace.meta.presetId : state.presetId;
       pendingPlanShare = null;
       clearLocationHash();
@@ -3945,6 +4134,7 @@
     elements.presetSelect.addEventListener("change", function onPreset() {
       state.presetId = elements.presetSelect.value;
       state.workspace = defaultWorkspace();
+      stressTest = null;
       state.selectedDay = 0;
       progressNote = "";
       state.curveCourse = "all";
@@ -3994,6 +4184,7 @@
         renderHeatmap();
         renderCalibrationPanel();
         renderCalibrationForm();
+        refreshStressPanel();
         persistState();
       });
     });
@@ -4176,6 +4367,9 @@
     elements.shockToggles.addEventListener("click", handleShockToggle);
     elements.applyShockButton.addEventListener("click", applyShockToWorkspace);
     elements.clearShockButton.addEventListener("click", clearShockTest);
+    elements.stressCompareButton.addEventListener("click", toggleStressPanel);
+    elements.stressResetButton.addEventListener("click", resetStressTest);
+    elements.stressResults.addEventListener("click", handleStressApply);
     elements.applyRecoveryButton.addEventListener("click", applyRecovery);
     elements.undoRecoveryButton.addEventListener("click", undoRecovery);
     if (elements.simulateMissedDayButton) {
@@ -4406,6 +4600,7 @@
         return;
       }
       state.workspace = imported.workspace;
+      stressTest = null;
       progressNote = "";
       state.presetId = typeof state.workspace.meta.presetId === "string" && presets.factories[state.workspace.meta.presetId] ? state.workspace.meta.presetId : state.presetId;
       markUserEdit();
@@ -4512,6 +4707,8 @@
       state.selectedDay = 0;
       state.curveCourse = "all";
       state.workspace = defaultWorkspace();
+      stressTest = null;
+      stressOpen = false;
       progressNote = "";
       lastValidWorkspace = null;
       storageLocked = false;

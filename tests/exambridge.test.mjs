@@ -917,7 +917,7 @@ test("Sol review: full-width CSV formula prefixes and Markdown brackets are neut
 test("Sol review: service worker only deletes its own older caches", async function () {
   const swCode = readFileSync(path.join(projectRoot, "sw.js"), "utf8");
   const currentName = /CACHE_PREFIX\s*=\s*"([^"]+)"/.exec(swCode)[1] + /CACHE_NAME\s*=\s*CACHE_PREFIX\s*\+\s*"([^"]+)"/.exec(swCode)[1];
-  equal(currentName, "exambridge-cache-v21", "core asset changes ship in a bumped service-worker cache");
+  equal(currentName, "exambridge-cache-v22", "core asset changes ship in a bumped service-worker cache");
   const listeners = {};
   const deleted = [];
   const fakeCaches = {
@@ -3472,10 +3472,10 @@ test("v15 regression: the check-in and heatmap HTML elements exist and are wired
   ok(/<button type="button" id="undo-missed-day-button"/.test(html), "undo is a real button");
 });
 
-test("v20 regression: the service worker cache is bumped to v20", function () {
+test("v22 regression: the service worker cache is bumped to v22", function () {
   const sw = readFileSync(path.join(projectRoot, "sw.js"), "utf8");
-  ok(/CACHE_PREFIX \+ "v21"/.test(sw), "sw.js cache name is exambridge-cache-v21");
-  ok(!/"v20"/.test(sw), "sw.js no longer references v20");
+  ok(/CACHE_PREFIX \+ "v22"/.test(sw), "sw.js cache name is exambridge-cache-v22");
+  ok(!/"v21"/.test(sw), "sw.js no longer references v21");
 });
 
 test("v15 regression: the check-in and heatmap styles keep narrow viewports and touch targets", function () {
@@ -5138,6 +5138,207 @@ test("v21 P1-4: app.js refreshShockPreview captures input snapshot", function ()
   const body = refreshMatch[0];
   ok(body.includes("shockPreviewSnapshot"), "refreshShockPreview captures shockPreviewSnapshot");
   ok(body.includes("canonicalJSONStringify"), "refreshShockPreview uses canonical JSON for the snapshot");
+});
+
+const STRESS_IDS = ["flu_outage", "club_crunch", "quiz_compression"];
+
+// Counts minutes per topic and slot without using the engine's own ledger.
+function independentLedger(before, after) {
+  const left = after.map(function copy(block) { return Object.assign({}, block); });
+  let kept = 0;
+  let rescheduled = 0;
+  let uncovered = 0;
+  const waiting = before.filter(function notKept(block) {
+    const index = left.findIndex(function same(other) {
+      return other.key === block.key && other.day === block.day && other.startMin === block.startMin;
+    });
+    if (index < 0) {
+      return true;
+    }
+    kept += left.splice(index, 1)[0].minutes;
+    return false;
+  });
+  waiting.forEach(function place(block) {
+    const index = left.findIndex(function sameTopic(other) { return other.key === block.key; });
+    if (index < 0) {
+      uncovered += block.minutes;
+    } else {
+      rescheduled += left.splice(index, 1)[0].minutes;
+    }
+  });
+  return { kept, rescheduled, uncovered, added: left.reduce(function sum(total, block) { return total + block.minutes; }, 0) };
+}
+
+test("v22: the default pod stress test reports exact, repeatable numbers", function () {
+  const run = engine.compareStressScenarios(presets.getPreset("study_pod_four"));
+  equal(run.baseline.totalMinutes, 2655, "the baseline keeps the filmed 2655 minutes");
+  equal(run.baseline.worstTopicRecallPercent, 90, "the baseline keeps the filmed 90.0% weakest topic");
+  deepEqual(run.scenarios.map(function pick(item) {
+    return [item.id, item.worstTopicRecallPercent, item.keptMinutes, item.rescheduledMinutes, item.uncoveredMinutes, item.addedMinutes, item.totalMinutes];
+  }), [
+    ["flu_outage", 82.7, 1170, 945, 540, 45, 2160],
+    ["club_crunch", 88.8, 1170, 945, 540, 45, 2160],
+    ["quiz_compression", 85.6, 1170, 1170, 315, 360, 2700]
+  ], "every headline stress number is pinned");
+  deepEqual(engine.compareStressScenarios(presets.getPreset("study_pod_four")), run, "a second run is identical");
+  deepEqual(run.scenarios[0].days, [2, 3], "the flu takes Wednesday and Thursday");
+  deepEqual(run.scenarios[1].caps, [0, 1, 2, 3].map(function cap(day) {
+    return { day, beforeMinutes: 270, afterMinutes: 175 };
+  }), "the crunch leaves 65% of each daily cap, rounded down");
+  deepEqual([run.scenarios[2].courseId, run.scenarios[2].fromDay, run.scenarios[2].toDay], ["calc", 4, 2], "the soonest exam moves two days closer");
+});
+
+test("v22: every preset and strategy matches a direct scheduler run and an independent minute count", function () {
+  Object.keys(presets.factories).forEach(function eachPreset(presetId) {
+    ["spaced_optimal", "equal_time", "cram_last_minute"].forEach(function eachStrategy(strategy) {
+      const workspace = presets.getPreset(presetId);
+      const untouched = JSON.stringify(workspace);
+      const before = engine.scheduleWorkspace(workspace, strategy);
+      const run = engine.compareStressScenarios(workspace, strategy);
+      equal(JSON.stringify(workspace), untouched, presetId + " input is not mutated");
+      run.scenarios.forEach(function eachScenario(item) {
+        const label = [presetId, strategy, item.id].join(" ");
+        ok(item.ok, label + " can run");
+        const after = engine.scheduleWorkspace(engine.applyStressScenario(workspace, item.id).workspace, strategy);
+        equal(item.worstTopicRecallPercent, engine.round(after.metrics.worstTopicRecallPercent, 1), label + " floor is scheduler output");
+        equal(item.examRecallPercent, engine.round(after.metrics.examRecallPercent, 1), label + " recall is scheduler output");
+        deepEqual(item.dailyMinutes, after.metrics.dailyLoads, label + " sparkline is scheduler output");
+        const counted = independentLedger(before.blocks, after.blocks);
+        deepEqual([item.keptMinutes, item.rescheduledMinutes, item.uncoveredMinutes, item.addedMinutes],
+          [counted.kept, counted.rescheduled, counted.uncovered, counted.added], label + " ledger matches an independent count");
+        equal(item.keptMinutes + item.rescheduledMinutes + item.uncoveredMinutes, before.metrics.totalMinutes, label + " accounts for every baseline minute");
+        if (item.id === "flu_outage") {
+          ok(item.days.every(function empty(day) { return item.dailyMinutes[day] === 0; }), label + " has two zero-study days");
+          equal(item.days[1], item.days[0] + 1, label + " days are consecutive");
+        }
+        if (item.id === "club_crunch") {
+          ok(item.caps.every(function within(cap) { return item.dailyMinutes[cap.day] <= cap.afterMinutes; }), label + " respects the reduced caps");
+        }
+        if (item.id === "quiz_compression") {
+          ok(after.blocks.every(function inTime(block) {
+            return block.courseId !== item.courseId || block.day * 1440 + block.endMin <= item.toDay * 1440 + 540;
+          }), label + " finishes the moved course before its new exam");
+        }
+      });
+    });
+  });
+});
+
+test("v22: stress scenarios respect finished work and explain when they cannot run", function () {
+  const workspace = presets.getPreset("study_pod_four");
+  const plan = engine.scheduleWorkspace(workspace);
+  const wednesday = plan.blocks.find(function onWednesday(block) { return block.day === 2; });
+  const started = engine.setBlockDone(workspace, wednesday, true);
+  const flu = engine.applyStressScenario(started, "flu_outage");
+  ok(flu.ok && !flu.days.includes(2), "a day with finished work is never the sick day");
+  ok(engine.scheduleWorkspace(flu.workspace).blocks.some(function kept(block) { return block.done && block.day === 2; }), "the finished block survives");
+
+  const late = engine.replanAfterMissedDay(workspace, 8);
+  const run = engine.compareStressScenarios(late);
+  deepEqual(run.scenarios.map(function flag(item) { return item.ok; }), [false, true, false], "only the crunch still fits the last day");
+  equal(run.scenarios[0].error, "no two open study days in a row are left", "the flu reason is plain");
+  equal(run.scenarios[2].error, "no upcoming exam can move two days earlier", "the quiz reason is plain");
+
+  const crowded = presets.getPreset("study_pod_four");
+  crowded.courses[1].examDay = 2;
+  const quiz = engine.applyStressScenario(crowded, "quiz_compression");
+  ok(quiz.ok && quiz.courseId !== "calc", "an exam never lands on top of another exam");
+  equal(engine.applyStressScenario(workspace, "toString").ok, false, "an inherited name is not a scenario");
+});
+
+test("v22 app: comparing is lazy and never changes the plan or the autosave", function () {
+  const app = bootApp(null);
+  equal(app.element("stress-results").innerHTML, "", "nothing is computed or drawn at boot");
+  const saved = app.saved();
+  const minutes = app.element("metric-minutes").textContent;
+  const writes = app.writes.length;
+  app.click("stress-compare-button");
+  const html = app.element("stress-results").innerHTML;
+  equal(app.element("stress-results").hidden, false, "the comparison opens");
+  equal(app.element("stress-compare-button").attributes["aria-expanded"], "true", "the button announces the open state");
+  equal(html.split("<article").length - 1, 4, "baseline and three disruptions sit side by side");
+  equal(html.split("role='img' aria-label='Study minutes per day").length - 1, 4, "every sparkline has a text equivalent");
+  STRESS_IDS.forEach(function hasApply(id) { ok(html.includes("data-stress='" + id + "'"), id + " has an apply button"); });
+  ["90.0%", "82.7%", "88.8%", "85.6%", "945 min", "540 min", "315 min"].forEach(function shows(text) { ok(html.includes(text), "the cards show " + text); });
+  equal(app.element("metric-minutes").textContent, minutes, "the live plan is unchanged");
+  equal(app.saved(), saved, "the autosave is byte-identical");
+  equal(app.writes.length, writes, "comparing never writes");
+  app.click("stress-compare-button");
+  equal(app.element("stress-results").innerHTML, "", "hiding clears the cards");
+});
+
+test("v22 app: apply runs the real pipeline and one reset restores the exact saved baseline", function () {
+  STRESS_IDS.forEach(function eachScenario(id) {
+    const app = bootApp(null);
+    const saved = app.saved();
+    const expected = engine.compareStressScenarios(presets.getPreset("study_pod_four")).scenarios.find(function match(item) { return item.id === id; });
+    app.click("stress-compare-button");
+    app.click("stress-results", { stress: id });
+    ok(app.element("metric-minutes").textContent.includes(String(expected.totalMinutes)), id + " drives the live metrics");
+    ok(app.element("metric-worst").textContent.includes(expected.worstTopicRecallPercent.toFixed(1)), id + " drives the live floor");
+    deepEqual(JSON.parse(app.saved()).workspace, JSON.parse(JSON.stringify(expected.workspace)), id + " saves the engine's own workspace");
+    equal(app.element("stress-reset-button").hidden, false, id + " shows the reset button");
+    app.click("stress-reset-button");
+    equal(app.saved(), saved, id + " reset leaves the autosave byte-identical");
+    equal(app.element("stress-reset-button").hidden, true, id + " hides reset again");
+  });
+});
+
+test("v22 app: switching scenarios and reloading both keep the original baseline", function () {
+  const app = bootApp(null);
+  const saved = app.saved();
+  app.click("stress-compare-button");
+  app.click("stress-results", { stress: "flu_outage" });
+  app.click("stress-results", { stress: "club_crunch" });
+  equal(JSON.parse(app.saved()).workspace.progress, undefined, "the crunch replaces the flu instead of stacking on it");
+  const reloaded = bootApp(app.saved());
+  equal(reloaded.element("stress-reset-button").hidden, false, "reset is still offered after a reload");
+  reloaded.click("stress-reset-button");
+  equal(reloaded.saved(), saved, "reset after a reload restores the original autosave");
+
+  const damaged = JSON.parse(app.saved());
+  damaged.stressTest.baseline.courses = [];
+  equal(bootApp(JSON.stringify(damaged)).element("stress-reset-button").hidden, true, "an invalid stored baseline is never offered");
+});
+
+test("v22 app: edits invalidate the comparison and reset says it will drop them", function () {
+  const app = bootApp(null);
+  app.click("stress-compare-button");
+  const cap = app.element("daily-cap");
+  cap.value = "180";
+  cap.listeners.input();
+  app.click("stress-results", { stress: "flu_outage" });
+  equal(app.element("stress-reset-button").hidden, true, "a stale scenario cannot be applied over a newer edit");
+  app.flushTimers();
+  app.click("stress-results", { stress: "flu_outage" });
+  equal(JSON.parse(app.saved()).workspace.settings.maxDailyStudyMinutes, 180, "the refreshed comparison applies on top of the edit");
+  equal(app.element("stress-reset-button").textContent, "Reset to baseline", "an untouched stress test resets plainly");
+  cap.value = "240";
+  cap.listeners.input();
+  app.flushTimers();
+  ok(app.element("stress-reset-button").textContent.includes("drop later edits"), "reset warns before dropping edits");
+  app.click("stress-results", { stress: "club_crunch" });
+  equal(JSON.parse(app.saved()).stressTest.id, "flu_outage", "switching scenarios cannot silently drop an edit");
+  app.click("stress-reset-button");
+  equal(JSON.parse(app.saved()).workspace.settings.maxDailyStudyMinutes, 180, "reset returns to the plan from before the stress test");
+  ok(app.element("stress-status").textContent.includes("were dropped"), "the status confirms the dropped edits");
+});
+
+test("v22 regression: the comparator starts closed, announces status, and fits narrow screens", function () {
+  const html = readFileSync(path.join(projectRoot, "index.html"), "utf8");
+  ok(/id="stress-compare-button" aria-expanded="false" aria-controls="stress-results"/.test(html), "the compare button is a labelled disclosure");
+  ok(/<div id="stress-results" hidden><\/div>/.test(html), "the results start hidden and empty");
+  ok(/id="stress-status" class="copy-status" role="status"/.test(html), "changes are announced");
+  const css = readFileSync(path.join(projectRoot, "styles.css"), "utf8");
+  ok(/\.stress-grid\s*\{[^}]*repeat\(4, minmax\(0, 1fr\)\)/.test(css), "wide screens show four cards side by side");
+  ok(/max-width: 620px\) \{\s*\.stress-grid \{\s*grid-template-columns: minmax\(0, 1fr\);/.test(css), "phones stack the cards");
+  const light = /:root\s*\{([\s\S]*?)\}/.exec(css)[1];
+  const dark = /html\[data-theme="dark"\]\s*\{([\s\S]*?)\}/.exec(css)[1];
+  [light, dark].forEach(function checkTheme(block) {
+    const card = cssVariable(block, "card-warm");
+    ["ink", "muted", "primary"].forEach(function text(name) { greaterEqual(contrastRatio(cssVariable(block, name), card), 4.5, name + " text meets AA on a stress card"); });
+    ["primary", "blue", "accent", "border-strong"].forEach(function mark(name) { greaterEqual(contrastRatio(cssVariable(block, name), card), 3, name + " chart mark meets 3:1 on a stress card"); });
+  });
 });
 
 after(function printAssertionCount() {

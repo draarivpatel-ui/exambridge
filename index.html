@@ -140,6 +140,18 @@
       <p id="shock-status" class="copy-status" role="status"></p>
     </section>
 
+    <section class="paper-card stress-panel" aria-labelledby="stress-title">
+      <div class="section-heading-row">
+        <h2 id="stress-title">Stress-Test Comparator</h2>
+        <div class="action-row">
+          <button type="button" id="stress-reset-button" hidden>Reset to baseline</button>
+          <button type="button" class="primary-button" id="stress-compare-button" aria-expanded="false" aria-controls="stress-results">Compare 3 disruptions</button>
+        </div>
+      </div>
+      <div id="stress-results" hidden></div>
+      <p id="stress-status" class="copy-status" role="status"></p>
+    </section>
+
     <section class="paper-card advisor-panel" aria-labelledby="advisor-title">
       <div class="section-heading-row">
         <h2 id="advisor-title">Bottleneck Advisor</h2>

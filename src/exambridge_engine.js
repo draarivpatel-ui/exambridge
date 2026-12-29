@@ -4107,6 +4107,206 @@
     };
   }
 
+  // Stress-Test Comparator (v22). Three realistic disruptions run side by side against the
+  // current plan. Like the shocks above, each one is a pure transform of a normalized
+  // workspace followed by a full run of the real optimizer, so no number is estimated.
+  const STRESS_SCENARIOS = Object.freeze([
+    { id: "flu_outage", label: "2-Day Flu Outage" },
+    { id: "club_crunch", label: "Busy Club / Lab Crunch" },
+    { id: "quiz_compression", label: "Surprise Quiz Compression" }
+  ]);
+  const STRESS_CRUNCH_DAYS = 4;
+  const STRESS_CRUNCH_CUT = 0.35;
+  const STRESS_QUIZ_DAYS = 2;
+
+  // Days that can still hold new study: not past, not a day off, no finished block yet, a cap
+  // that fits a block, and at least one genuinely free block-sized window.
+  function openStudyDays(workspace) {
+    const progress = workspace.progress || emptyProgress();
+    const finishedDays = new Set(progress.completed.map(function dayOf(entry) { return entry.day; }));
+    const freeWindows = freeMinuteWindowsByDay(workspace);
+    return workspace.availability.filter(function isOpen(entry) {
+      return entry.day >= progress.replanFromDay && entry.day <= maxExamDay(workspace) &&
+        !progress.skippedDays.includes(entry.day) && !finishedDays.has(entry.day) &&
+        Math.min(workspace.settings.maxDailyStudyMinutes, entry.maxMinutes) >= workspace.settings.blockMinutes &&
+        (freeWindows.get(entry.day) || []).length > 0;
+    }).map(function dayOf(entry) { return entry.day; }).sort(function byDay(a, b) { return a - b; });
+  }
+
+  // 0 is Sunday, the same numbering Date uses, always read in UTC from the plan's own dates.
+  function planWeekday(workspace, day) {
+    return new Date(parseISODate(workspace.meta.startDate) + day * DAY_MINUTES * 60000).getUTCDay();
+  }
+
+  // Two open days in a row become zero-study days. Wednesday with Thursday is preferred, then
+  // Tuesday with Wednesday, then a pair without an exam on it, then the earliest pair.
+  function stressFluOutage(workspace) {
+    const open = openStudyDays(workspace);
+    const examDays = new Set(workspace.courses.map(function dayOf(course) { return course.examDay; }));
+    const pairs = open.filter(function hasNext(day) { return open.includes(day + 1); }).map(function rank(day) {
+      const weekday = planWeekday(workspace, day);
+      return {
+        day,
+        midweek: weekday === 3 ? 0 : (weekday === 2 ? 1 : 2),
+        exam: examDays.has(day) || examDays.has(day + 1) ? 1 : 0
+      };
+    }).sort(function byPreference(a, b) {
+      return a.midweek - b.midweek || a.exam - b.exam || a.day - b.day;
+    });
+    if (!pairs.length) {
+      return { ok: false, error: "no two open study days in a row are left" };
+    }
+    const days = [pairs[0].day, pairs[0].day + 1];
+    const result = finishShock(workspace, function skipDays(next) {
+      const progress = next.progress || emptyProgress();
+      progress.skippedDays = progress.skippedDays.concat(days).sort(function byDay(a, b) { return a - b; });
+      next.progress = progress;
+    });
+    return result.ok ? Object.assign(result, { days }) : result;
+  }
+
+  // Four calendar days, starting on the next open study day, each keep 65% of their own
+  // effective daily cap. Whole blocks still have to fit, so scheduled time can fall further.
+  function stressClubCrunch(workspace) {
+    const open = openStudyDays(workspace);
+    if (!open.length) {
+      return { ok: false, error: "no open study day is left to squeeze" };
+    }
+    const days = open.filter(function inWindow(day) { return day < open[0] + STRESS_CRUNCH_DAYS; });
+    const caps = [];
+    const result = finishShock(workspace, function cutCaps(next) {
+      next.availability.forEach(function cutEntry(entry) {
+        if (days.includes(entry.day)) {
+          const beforeMinutes = Math.min(next.settings.maxDailyStudyMinutes, entry.maxMinutes);
+          entry.maxMinutes = Math.floor(beforeMinutes * (1 - STRESS_CRUNCH_CUT) + EPSILON);
+          caps.push({ day: entry.day, beforeMinutes, afterMinutes: entry.maxMinutes });
+        }
+      });
+    });
+    return result.ok ? Object.assign(result, { days, caps }) : result;
+  }
+
+  // The soonest exam that can really move two days earlier does. It may not land in the past,
+  // strand a finished block, or overlap another exam. A weekday landing beats a weekend one.
+  function stressQuizCompression(workspace) {
+    const progress = workspace.progress || emptyProgress();
+    function sitting(course, day) {
+      const start = day * DAY_MINUTES + course.examHour * 60;
+      return { start, end: start + (course.examDurationMinutes || DEFAULTS.examDurationMinutes) };
+    }
+    const candidates = workspace.courses.filter(function canMove(course) {
+      const moved = sitting(course, course.examDay - STRESS_QUIZ_DAYS);
+      return course.examDay - STRESS_QUIZ_DAYS >= Math.max(1, progress.replanFromDay) &&
+        !progress.completed.some(function endsAfter(entry) {
+          return entry.courseId === course.id && entry.day * DAY_MINUTES + entry.startMin + entry.minutes > moved.start + EPSILON;
+        }) &&
+        !workspace.courses.some(function collides(other) {
+          const fixed = sitting(other, other.examDay);
+          return other.id !== course.id && moved.start < fixed.end && fixed.start < moved.end;
+        });
+    }).map(function rank(course) {
+      const weekday = planWeekday(workspace, course.examDay - STRESS_QUIZ_DAYS);
+      return { course, weekend: weekday === 0 || weekday === 6 ? 1 : 0 };
+    }).sort(function byPreference(a, b) {
+      return a.weekend - b.weekend || a.course.examDay - b.course.examDay || a.course.id.localeCompare(b.course.id);
+    });
+    if (!candidates.length) {
+      return { ok: false, error: "no upcoming exam can move two days earlier" };
+    }
+    const target = candidates[0].course;
+    const toDay = target.examDay - STRESS_QUIZ_DAYS;
+    const result = finishShock(workspace, function moveExam(next) {
+      next.courses.find(function match(course) { return course.id === target.id; }).examDay = toDay;
+    });
+    return result.ok ? Object.assign(result, {
+      days: [toDay],
+      courseId: target.id,
+      courseName: target.name,
+      fromDay: target.examDay,
+      toDay
+    }) : result;
+  }
+
+  const STRESS_TRANSFORMS = {
+    flu_outage: stressFluOutage,
+    club_crunch: stressClubCrunch,
+    quiz_compression: stressQuizCompression
+  };
+
+  // Returns the disrupted copy of the workspace, or ok: false with a plain reason. The input
+  // is never mutated.
+  function applyStressScenario(inputWorkspace, scenarioId) {
+    if (!Object.prototype.hasOwnProperty.call(STRESS_TRANSFORMS, scenarioId)) {
+      return { ok: false, error: "unknown stress scenario" };
+    }
+    return STRESS_TRANSFORMS[scenarioId](normalizeWorkspace(inputWorkspace));
+  }
+
+  function stressPlanSummary(scheduleResult) {
+    const weakest = scheduleResult.topicOutcomes.reduce(function lower(low, topic) {
+      return topic.examRecall < low.examRecall ? topic : low;
+    });
+    return Object.assign(shockPlanSummary(scheduleResult), {
+      weakestTopicName: weakest.name,
+      dailyMinutes: scheduleResult.metrics.dailyLoads.slice()
+    });
+  }
+
+  // Splits every baseline minute exactly once, topic by topic. Kept minutes sit in the same
+  // slot in both plans, rescheduled minutes stay with their topic at a new time, and uncovered
+  // minutes are the baseline review time a topic no longer gets. Review a topic gains beyond
+  // its baseline is reported as added and never offsets another topic's uncovered time.
+  function stressMinuteLedger(baselineBlocks, stressedBlocks) {
+    function slotId(block) { return block.key + "|" + block.day + "|" + block.startMin + "|" + block.minutes; }
+    const baselineSlots = new Set(baselineBlocks.map(slotId));
+    const byTopic = new Map();
+    function entryFor(key) {
+      if (!byTopic.has(key)) {
+        byTopic.set(key, { before: 0, after: 0, kept: 0 });
+      }
+      return byTopic.get(key);
+    }
+    baselineBlocks.forEach(function addBefore(block) { entryFor(block.key).before += block.minutes; });
+    stressedBlocks.forEach(function addAfter(block) {
+      const entry = entryFor(block.key);
+      entry.after += block.minutes;
+      entry.kept += baselineSlots.has(slotId(block)) ? block.minutes : 0;
+    });
+    const ledger = { keptMinutes: 0, rescheduledMinutes: 0, uncoveredMinutes: 0, addedMinutes: 0 };
+    byTopic.forEach(function addTopic(entry) {
+      ledger.keptMinutes += entry.kept;
+      ledger.rescheduledMinutes += Math.min(entry.before, entry.after) - entry.kept;
+      ledger.uncoveredMinutes += Math.max(0, entry.before - entry.after);
+      ledger.addedMinutes += Math.max(0, entry.after - entry.before);
+    });
+    return ledger;
+  }
+
+  function compareStressScenarios(inputWorkspace, strategy) {
+    const workspace = normalizeWorkspace(inputWorkspace);
+    const baselineSchedule = scheduleWorkspace(workspace, strategy);
+    const baseline = stressPlanSummary(baselineSchedule);
+    return {
+      strategy: baselineSchedule.strategy,
+      baseline,
+      scenarios: STRESS_SCENARIOS.map(function runScenario(def) {
+        const stressed = applyStressScenario(workspace, def.id);
+        if (!stressed.ok) {
+          return { id: def.id, label: def.label, ok: false, error: stressed.error };
+        }
+        const schedule = scheduleWorkspace(stressed.workspace, baselineSchedule.strategy);
+        const summary = stressPlanSummary(schedule);
+        return Object.assign({}, stressed, { id: def.id, label: def.label }, summary, stressMinuteLedger(baselineSchedule.blocks, schedule.blocks), {
+          deltas: {
+            worstTopicRecallPercent: round(summary.worstTopicRecallPercent - baseline.worstTopicRecallPercent, 1),
+            examRecallPercent: round(summary.examRecallPercent - baseline.examRecallPercent, 1),
+            totalMinutes: summary.totalMinutes - baseline.totalMinutes
+          }
+        });
+      })
+    };
+  }
+
   // Zero-backend shareable plan links (v13). The whole validated workspace travels inside the
   // URL fragment as base64url JSON through the same hand-written UTF-8 and base64url codec the
   // pod invites use, so a study pod can share an exact plan with nothing uploaded anywhere.
@@ -5829,6 +6029,9 @@
     SHOCK_DEFS,
     applyShocks,
     simulateShock,
+    STRESS_SCENARIOS,
+    applyStressScenario,
+    compareStressScenarios,
     encodePlanShare,
     decodePlanShare,
     planShareHash,

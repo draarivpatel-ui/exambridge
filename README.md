@@ -14,14 +14,16 @@ ExamBridge is an original, offline-first finals-week planner built for Cosmo Hac
 
 The project has zero runtime dependencies, zero development dependencies, and no network-required assets. It is designed to keep working when campus Wi-Fi does not.
 
-## Latest in v21
+## Latest in v22
 
-Nine releases since v12, each shipped with regression tests and a service-worker cache bump. v13 added the What-If Exam Shock stress simulator and zero-backend share links. v14 added the Bottleneck Advisor with one-click recovery proof. v15 added the Daily Check-In missed-day simulator and cognitive load heatmap. v16 added the Mastery Quick-Check and Forgetting-Curve Recalibrator with the Calibration Strip. v17 fixed a Calibration Strip right-edge label clipping bug. v18 fixed five judge-ranked trust faults. v19 fixed every defect in an independent judge audit. v20 fixed all five remaining code blockers from a second independent re-audit. v21 fixed all four P1 blockers from the independent final re-audit: tested-topic existence validation for syllabus binding (deleted or ID-replaced tested topics now fall back to the self-rated quiz instead of scoring against absent IDs), factual per-topic time movement reporting without mastery inference (a 24-course all-wrong audit), effective per-day cap display in the daily breakdown table (personal availability limits now show the real cap, not the stale global maximum), and shock preview staleness guards (synchronous invalidation on any workspace edit, live snapshot verification before Apply shock, and Apply Recovery disabled while a shock preview is active).
+v22 added the Stress-Test Comparator, which runs three real-world disruptions through the real scheduler side by side and applies or resets any of them in one click.
+
+Ten releases since v12, each shipped with regression tests and a service-worker cache bump. v13 added the What-If Exam Shock stress simulator and zero-backend share links. v14 added the Bottleneck Advisor with one-click recovery proof. v15 added the Daily Check-In missed-day simulator and cognitive load heatmap. v16 added the Mastery Quick-Check and Forgetting-Curve Recalibrator with the Calibration Strip. v17 fixed a Calibration Strip right-edge label clipping bug. v18 fixed five judge-ranked trust faults. v19 fixed every defect in an independent judge audit. v20 fixed all five remaining code blockers from a second independent re-audit. v21 fixed all four P1 blockers from the independent final re-audit: tested-topic existence validation for syllabus binding (deleted or ID-replaced tested topics now fall back to the self-rated quiz instead of scoring against absent IDs), factual per-topic time movement reporting without mastery inference (a 24-course all-wrong audit), effective per-day cap display in the daily breakdown table (personal availability limits now show the real cap, not the stale global maximum), and shock preview staleness guards (synchronous invalidation on any workspace edit, live snapshot verification before Apply shock, and Apply Recovery disabled while a shock preview is active).
 
 ## Why ExamBridge stands out
 
 - Provably optimal on small instances. For workspaces with at most four topics and six candidate slots the optimizer exhaustively enumerates every assignment, and the test suite cross-checks it against a separately written brute-force enumeration that shares the same validity and scoring functions. On those instances the plan is the verified best under the shared objective, not a heuristic guess.
-- A heavy proof burden with zero dependencies. 189 tests and 4434 assertions run on the built-in Node test runner with zero runtime and zero development dependencies. Every export is verified byte by byte: RFC 4180 CSV with formula-injection neutralization, RFC 5545 calendar with byte-aware folding and DST-safe UTC, and escaping-safe Markdown.
+- A heavy proof burden with zero dependencies. 197 tests and 4933 assertions run on the built-in Node test runner with zero runtime and zero development dependencies. Every export is verified byte by byte: RFC 4180 CSV with formula-injection neutralization, RFC 5545 calendar with byte-aware folding and DST-safe UTC, and escaping-safe Markdown.
 - Spaced beats cram on the measured presets. Across all six curated presets the spaced plan lifts weakest-topic recall past both an equal split of the same slots and a last-minute cram baseline, with the cram gap ranging from 2.1 to 5.9 points (see the preset table below). The cram baseline uses each preset's own `cramWindowHours` (26 to 32 hours), so the comparison measures spacing against a realistic last-minute window, not an arbitrary time budget. These are measured results on the six curated presets, not a guarantee for every workspace.
 - Offline first by construction. No network-required assets, no remote fonts or scripts, a stale-while-revalidate service worker, and local-only autosave.
 
@@ -42,13 +44,31 @@ npm run check
 npm test
 ```
 
-The check script verifies JavaScript syntax, the empty dependency objects, offline asset paths, PNG signatures, absence of external scheme strings in runtime code (documentation files may reference project URLs), and absence of UTF-8 en or em dash bytes. The test suite uses the built-in Node test runner: 189 tests and 4434 assertions, all passing, and it prints its exact assertion count.
+The check script verifies JavaScript syntax, the empty dependency objects, offline asset paths, PNG signatures, absence of external scheme strings in runtime code (documentation files may reference project URLs), and absence of UTF-8 en or em dash bytes. The test suite uses the built-in Node test runner: 197 tests and 4933 assertions, all passing, and it prints its exact assertion count.
 
 Useful regeneration command:
 
 ```sh
 npm run icons
 ```
+
+## What changed in v22
+
+- **Stress-Test Comparator.** One button compares the current plan with three disruptions: a 2-day flu outage (two zero-study days in a row, midweek when the plan allows), a busy club or lab crunch (35% less daily capacity for four days), and a surprise quiz compression (the soonest exam that can move lands two days earlier). Nothing is computed or drawn until the student opens it.
+- **Every number is scheduler output.** Each card shows the weak-topic mastery floor, exam-day recall, and a study-minutes sparkline from a full optimizer run. Baseline minutes are split exactly once into kept in the same slot, rescheduled, and uncovered, so the three always add up to the baseline total. Review a topic gains beyond its baseline is listed separately and never hides another topic's uncovered time.
+- **Apply and reset.** Simulate & Apply commits the disrupted week, so the timeline, heatmap, advisor, and exports all follow it. Reset to baseline restores the earlier plan exactly, even after a reload, because the baseline is saved beside the workspace. If the student edits the plan in between, the reset button says it will drop those edits before it is pressed.
+- **Measured on the four-person study pod preset** (baseline 2655 minutes, 90.0% floor):
+
+| Disruption | Weak-topic floor | Kept | Rescheduled | Uncovered | Extra added | New total |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2-Day Flu Outage | 82.7% | 1170 min | 945 min | 540 min | 45 min | 2160 min |
+| Busy Club / Lab Crunch | 88.8% | 1170 min | 945 min | 540 min | 45 min | 2160 min |
+| Surprise Quiz Compression | 85.6% | 1170 min | 1170 min | 315 min | 360 min | 2700 min |
+
+The flu and crunch rows share the same minute totals because each takes 540 minutes of study room out of the week in whole blocks; the days, topics, and floors differ. A disruption that cannot happen on the current plan says why instead of showing numbers.
+
+- Added 8 regression tests (197 total, 4933 assertions), including an independent recount of the minute split across all six presets and all three strategies.
+- Service worker cache bumped to `exambridge-cache-v22`.
 
 ## What changed in v21
 
@@ -235,7 +255,7 @@ ExamBridge includes:
 - RFC 5545 calendar export in floating local or UTC-marked forms with byte-aware line folding, content-hashed event UIDs, four-digit years, no iTIP `METHOD`, and exam-start marker events when a plan has no study blocks
 - a printable Markdown study brief that escapes table pipes, markup, and link brackets
 - a compact print stylesheet for a one-page paper brief
-- a web app manifest, service worker cache, and locally generated PNG icons; the service worker serves runtime assets stale-while-revalidate from `exambridge-cache-v21` (a cached copy answers at once while the network refreshes it in the background, so updates never freeze behind a cache-first entry) and only retires its own older `exambridge-cache-` caches
+- a web app manifest, service worker cache, and locally generated PNG icons; the service worker serves runtime assets stale-while-revalidate from `exambridge-cache-v22` (a cached copy answers at once while the network refreshes it in the background, so updates never freeze behind a cache-first entry) and only retires its own older `exambridge-cache-` caches
 - local autosave that only ever stores a workspace that passed validation, so an invalid draft never replaces the last good plan
 - a hand-written fixed-Huffman DEFLATE and CRC32 PNG encoder in the icon generator; no image library is used
 
@@ -259,4 +279,4 @@ Workspaces are stored only in browser localStorage unless the student explicitly
 
 ## AI disclosure
 
-ExamBridge was built for Cosmo Hacks 2026 with substantial help from AI coding and review assistants. The human entrant set the problem, chose the architecture, defined the presets and constraints, and made every final decision; AI assistants wrote most of the deterministic engine code, tests, styling, and documentation, and iterated on them against the automated checks. The specific tools used were Claude Code (engine architecture, scheduling optimizer, and test suite), Gemini (styling, copy review, and browser verification), Mistral Vibe (code review and refactoring), and Codex (export codec implementation). Each tool's output was reviewed and accepted or rejected by the human entrant. The repo hygiene check (scripts/check.mjs) does not restrict tool names; it only rejects external URL schemes in runtime code and UTF-8 en or em dash bytes in any file. The forgetting curve is FSRS-inspired with a fixed formula, not a fitted FSRS model, and the recall forecasts are planning estimates rather than predictions of real exam scores.
+AI coding tools wrote most of the code and tests under Aariv's direction. ExamBridge was built for Cosmo Hacks 2026 with substantial help from AI coding and review assistants. The human entrant set the problem, chose the architecture, defined the presets and constraints, and made every final decision; AI assistants wrote most of the deterministic engine code, tests, styling, and documentation, and iterated on them against the automated checks. The specific tools used were Claude Code (engine architecture, scheduling optimizer, and test suite), Gemini (styling, copy review, and browser verification), Mistral Vibe (code review and refactoring), and Codex (export codec implementation). Each tool's output was reviewed and accepted or rejected by the human entrant. The repo hygiene check (scripts/check.mjs) does not restrict tool names; it only rejects external URL schemes in runtime code and UTF-8 en or em dash bytes in any file. The forgetting curve is FSRS-inspired with a fixed formula, not a fitted FSRS model, and the recall forecasts are planning estimates rather than predictions of real exam scores.

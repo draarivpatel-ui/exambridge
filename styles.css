@@ -1164,6 +1164,168 @@ html[data-theme="dark"] button.shock-toggle.active {
   line-height: 1.45;
 }
 
+.stress-panel {
+  padding: 1.15rem;
+  margin-bottom: 1rem;
+}
+
+.stress-panel .section-heading-row {
+  margin: 0;
+}
+
+.stress-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.8rem;
+  margin-top: 1rem;
+}
+
+.stress-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  min-width: 0;
+  padding: 0.9rem;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--card-warm);
+}
+
+.stress-card.is-applied {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.stress-floor strong {
+  display: block;
+  color: var(--primary);
+  font-family: var(--mono);
+  font-size: 1.7rem;
+  line-height: 1.1;
+}
+
+.stress-floor span,
+.stress-change,
+.stress-key {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.82rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.stress-change {
+  color: var(--ink);
+}
+
+.stress-spark {
+  display: block;
+  width: 100%;
+  height: 48px;
+}
+
+.stress-spark polyline {
+  fill: none;
+  stroke-width: 2.5;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.stress-spark-plan {
+  stroke: var(--accent);
+}
+
+.stress-spark-base {
+  stroke: var(--border-strong);
+  stroke-dasharray: 4 4;
+}
+
+.stress-bar {
+  display: flex;
+  gap: 2px;
+  height: 0.7rem;
+  overflow: hidden;
+  border-radius: 999px;
+}
+
+.stress-bar span {
+  flex: 1 1 0;
+}
+
+.stress-kept {
+  background: var(--primary);
+}
+
+.stress-moved {
+  background: var(--blue);
+}
+
+.stress-uncovered {
+  background: var(--accent);
+}
+
+.stress-swatch {
+  display: inline-block;
+  width: 0.65rem;
+  height: 0.65rem;
+  margin-right: 0.4rem;
+  border-radius: 3px;
+}
+
+.stress-rows {
+  display: grid;
+  gap: 0.3rem;
+  margin: 0;
+  font-size: 0.82rem;
+}
+
+.stress-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.stress-row dt {
+  min-width: 0;
+  color: var(--muted);
+}
+
+.stress-row dd {
+  margin: 0;
+  font-family: var(--mono);
+  font-weight: 700;
+  text-align: right;
+}
+
+.stress-apply {
+  margin-top: auto;
+  padding-inline: 0.5rem;
+  font-size: 0.85rem;
+}
+
+.stress-apply:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.stress-key {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.7rem;
+}
+
+.stress-key-line {
+  width: 1.4rem;
+  border-top: 2.5px solid var(--accent);
+}
+
+.stress-key-line.is-base {
+  margin-left: 0.6rem;
+  border-top: 2.5px dashed var(--border-strong);
+}
+
 .advisor-panel {
   padding: 1.15rem;
   margin-bottom: 1rem;
@@ -2025,6 +2187,10 @@ html[data-theme="dark"] button.shock-toggle.active {
 }
 
 @media (max-width: 1180px) {
+  .stress-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .workspace-layout {
     grid-template-columns: 1fr;
   }
@@ -2175,6 +2341,12 @@ html[data-theme="dark"] button.shock-toggle.active {
 
   .strategy-picker {
     grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 620px) {
+  .stress-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
