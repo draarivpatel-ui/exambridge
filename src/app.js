@@ -617,16 +617,21 @@
       elements.heroTitle.textContent = "No study time available. Add free windows or raise the daily cap to build a plan.";
       return;
     }
+    // P1-8: name BOTH strategies explicitly so the headline never omits which plan is which,
+    // and use "Lowest estimated recall" with percentage-point differences.
+    const spacedName = strategyName("spaced_optimal");
+    const equalName = strategyName("equal_time");
     const pair = percentPair(spaced.worstTopicRecallPercent, equal.worstTopicRecallPercent);
-    const highlight = "<strong>" + pair[0] + " vs " + pair[1] + "</strong>";
+    const pointGap = Math.abs(spaced.worstTopicRecallPercent - equal.worstTopicRecallPercent).toFixed(1);
+    const highlight = "<strong>" + escapeHtml(spacedName) + " " + pair[0] + " vs " + escapeHtml(equalName) + " " + pair[1] + "</strong>";
     if (spaced.totalMinutes === equal.totalMinutes) {
-      elements.heroTitle.innerHTML = "Weakest topic " + highlight + " on the same study time as an equal split.";
+      elements.heroTitle.innerHTML = "Lowest estimated recall: " + highlight + " (" + pointGap + " pts) on the same study time.";
     } else if (spaced.totalMinutes < equal.totalMinutes) {
-      elements.heroTitle.innerHTML = "Weakest topic " + highlight + " with " +
-        (equal.totalMinutes - spaced.totalMinutes) + " fewer minutes than an equal split.";
+      elements.heroTitle.innerHTML = "Lowest estimated recall: " + highlight + " (" + pointGap + " pts) with " +
+        (equal.totalMinutes - spaced.totalMinutes) + " fewer minutes for " + escapeHtml(spacedName) + ".";
     } else {
-      elements.heroTitle.innerHTML = "Weakest topic " + highlight + " using " +
-        spaced.totalMinutes + " vs " + equal.totalMinutes + " minutes against an equal split.";
+      elements.heroTitle.innerHTML = "Lowest estimated recall: " + highlight + " (" + pointGap + " pts) using " +
+        spaced.totalMinutes + " vs " + equal.totalMinutes + " minutes.";
     }
   }
 
@@ -1730,7 +1735,7 @@
           x1: Math.max(arrowX1, arrowX2) + 12,
           y0: Math.min(teacherY, learnerY) + 2,
           y1: Math.max(teacherY, learnerY) + rowHeight - 2,
-          lines: [match.topic + " peer teaching", dayNames[match.day] + " " + match.start + "-" + match.end, match.teacherName + " teaches " + match.learnerName + " (+" + engine.round(match.masteryLift, 1) + " lift)"]
+          lines: [match.topic + " peer teaching", dayNames[match.day] + " " + match.start + "-" + match.end, match.teacherName + " teaches " + match.learnerName + " (" + engine.round(match.ratingGapMinutes, 1) + " rating-gap min)"]
         });
         ctx.fillStyle = color;
         ctx.textAlign = "center";
@@ -1748,7 +1753,7 @@
     ctx.fillStyle = muted;
     ctx.textAlign = "left";
     ctx.font = "700 11px " + getComputedStyle(document.body).fontFamily;
-    const summary = podResult ? podResult.matches.length + " teaching sessions, " + podResult.totalMasteryLift + " mastery-lift points" : "No balanced matches yet";
+    const summary = podResult ? podResult.matches.length + " teaching sessions, " + podResult.totalRatingGapMinutes + " rating-gap minutes" : "No balanced matches yet";
     const timeScale = "time scale " + minutesToTime(scaleMin) + "-" + minutesToTime(scaleMax);
     const footerWidth = width - margin.left - 8;
     const fullFooter = summary + "; " + timeScale;
@@ -1756,8 +1761,8 @@
     if (ctx.measureText(fullFooter).width <= footerWidth) {
       footerLines = [fullFooter];
     } else {
-      const compactSummary = podResult ? podResult.matches.length + " sessions, " + podResult.totalMasteryLift + " lift points" : summary;
-      const shortSummary = podResult ? podResult.matches.length + " sessions, " + podResult.totalMasteryLift + " lift" : summary;
+      const compactSummary = podResult ? podResult.matches.length + " sessions, " + podResult.totalRatingGapMinutes + " rating-gap min" : summary;
+      const shortSummary = podResult ? podResult.matches.length + " sessions, " + podResult.totalRatingGapMinutes + " gap-min" : summary;
       const compactScale = "time " + minutesToTime(scaleMin) + "-" + minutesToTime(scaleMax);
       const summaryText = ctx.measureText(compactSummary).width <= footerWidth ? compactSummary : shortSummary;
       footerLines = [fitText(ctx, summaryText, footerWidth) || summaryText.split(",")[0]];
@@ -1779,7 +1784,7 @@
         "<ol>" + podResult.matches.map(function matchItem(match) {
         return "<li><strong>" + escapeHtml(dayNames[match.day] + " " + match.start + "-" + match.end) + "</strong> " +
           escapeHtml(match.teacherName) + " teaches " + escapeHtml(match.learnerName) +
-          " <span>" + escapeHtml(match.topic) + " (+" + engine.round(match.masteryLift, 1) + " lift)</span></li>";
+          " <span>" + escapeHtml(match.topic) + " (" + engine.round(match.ratingGapMinutes, 1) + " rating-gap min)</span></li>";
       }).join("") + "</ol>";
     }
   }
@@ -2480,18 +2485,32 @@
       return null;
     }
     const baseline = engine.validateWorkspace(stored.baseline);
-    return baseline.valid ? { id: stored.id, baseline: baseline.workspace } : null;
+    if (!baseline.valid) {
+      return null;
+    }
+    // P1-4: capture the original strategy alongside the baseline so Reset restores it cleanly
+    // instead of claiming "Baseline restored exactly" while staying on a different strategy.
+    const strategy = engine.isValidStrategy(stored.strategy) ? stored.strategy : null;
+    return { id: stored.id, baseline: baseline.workspace, strategy };
+  }
+
+  // P1-4: date labels in the stress panel must use the baseline's own startDate, not the
+  // edited workspace's, so a frozen comparison never displays shifted dates after the
+  // student changes the week start date mid-scenario.
+  function stressDayLabel(day) {
+    const startDate = stressTest && stressTest.baseline ? stressTest.baseline.meta.startDate : state.workspace.meta.startDate;
+    return dateLabelFor(startDate, day);
   }
 
   function stressChangeText(scenario) {
-    const dayList = scenario.days.map(dayLabel).join(", ");
+    const dayList = scenario.days.map(stressDayLabel).join(", ");
     if (scenario.id === "flu_outage") {
       return "No study on " + dayList;
     }
     if (scenario.id === "club_crunch") {
       return "35% less daily capacity on " + dayList;
     }
-    return scenario.courseName + " exam moves from " + dayLabel(scenario.fromDay) + " to " + dayLabel(scenario.toDay);
+    return scenario.courseName + " exam moves from " + stressDayLabel(scenario.fromDay) + " to " + stressDayLabel(scenario.toDay);
   }
 
   function stressSparklineHtml(plan, baseline, peak) {
@@ -2502,7 +2521,7 @@
       }).join(" ");
     }
     const label = "Study minutes per day: " + baseline.dailyMinutes.map(function dayText(unused, day) {
-      return dayLabel(day) + " " + (plan.dailyMinutes[day] || 0);
+      return stressDayLabel(day) + " " + (plan.dailyMinutes[day] || 0);
     }).join(", ");
     return "<svg class='stress-spark' viewBox='0 0 200 48' preserveAspectRatio='none' role='img' aria-label='" + escapeHtml(label) + "'>" +
       "<polyline class='stress-spark-base' points='" + points(baseline.dailyMinutes) + "'></polyline>" +
@@ -2515,8 +2534,12 @@
   }
 
   function stressFloorHtml(plan) {
+    if (plan.zeroCapacity) {
+      return "<div class='stress-floor'><strong>No study</strong>" +
+        "<span>Decay-only estimate; add free windows to build a plan</span></div>";
+    }
     return "<div class='stress-floor'><strong>" + percent(plan.worstTopicRecallPercent) + "</strong>" +
-      "<span>Weak-topic mastery floor (" + escapeHtml(plan.weakestTopicName) + ")</span></div>";
+      "<span>Lowest estimated recall (" + escapeHtml(plan.weakestTopicName) + ")</span></div>";
   }
 
   function stressScenarioHtml(scenario, baseline, peak, locked) {
@@ -2528,6 +2551,12 @@
     function part(name, minutes) {
       return minutes > 0 ? "<span class='stress-" + name + "' style='flex-grow:" + minutes + "'></span>" : "";
     }
+    const recallRows = scenario.zeroCapacity
+      ? stressRowHtml("New study time", "0 min (no study)") +
+        stressRowHtml("Recall figures", "decay-only estimates, not plan metrics")
+      : stressRowHtml("New study time", scenario.totalMinutes + " min") +
+        stressRowHtml("Lowest recall change", signedPercent(scenario.deltas.worstTopicRecallPercent) + " pts") +
+        stressRowHtml("Exam-day recall", percent(scenario.examRecallPercent) + " (" + signedPercent(scenario.deltas.examRecallPercent) + " pts)");
     return head + stressFloorHtml(scenario) +
       stressSparklineHtml(scenario, baseline, peak) +
       "<p class='stress-change'>" + escapeHtml(stressChangeText(scenario)) + "</p>" +
@@ -2535,11 +2564,9 @@
       "<dl class='stress-rows'>" +
       stressRowHtml("Kept in the same slot", scenario.keptMinutes + " min", "kept") +
       stressRowHtml("Rescheduled study", scenario.rescheduledMinutes + " min", "moved") +
-      stressRowHtml("Uncovered risk", scenario.uncoveredMinutes + " min", "uncovered") +
+      stressRowHtml("Review minutes lost", scenario.uncoveredMinutes + " min", "uncovered") +
       (scenario.addedMinutes > 0 ? stressRowHtml("Extra review added", scenario.addedMinutes + " min") : "") +
-      stressRowHtml("New study time", scenario.totalMinutes + " min") +
-      stressRowHtml("Mastery floor change", signedPercent(scenario.deltas.worstTopicRecallPercent)) +
-      stressRowHtml("Exam-day recall", percent(scenario.examRecallPercent) + " (" + signedPercent(scenario.deltas.examRecallPercent) + ")") +
+      recallRows +
       "</dl><button type='button' class='primary-button stress-apply' data-stress='" + scenario.id + "' aria-label='" +
       escapeHtml((active ? "Applied: " : "Simulate & Apply to Workspace: ") + scenario.label) + "'" + (active || locked ? " disabled" : "") + ">" +
       (active ? "Applied" : "Simulate &amp; Apply to Workspace") + "</button></article>";
@@ -2622,7 +2649,9 @@
     if (!applied.ok) {
       return;
     }
-    stressTest = { id: button.dataset.stress, baseline };
+    // P1-4: capture the strategy in force when the baseline was taken, so Reset can restore
+    // both the workspace and the strategy that produced the original plan.
+    stressTest = { id: button.dataset.stress, baseline, strategy: stressTest ? stressTest.strategy : state.strategy };
     commitStressWorkspace(applied.workspace);
     elements.stressResetButton.focus();
   }
@@ -2633,7 +2662,13 @@
     }
     const edited = stressTestWasEdited();
     const baseline = stressTest.baseline;
+    const baselineStrategy = stressTest.strategy;
     stressTest = null;
+    // P1-4: restore the original strategy along with the baseline workspace, so "Baseline
+    // restored exactly" is true for both the plan and the strategy that produced it.
+    if (baselineStrategy && baselineStrategy !== state.strategy) {
+      state.strategy = baselineStrategy;
+    }
     commitStressWorkspace(baseline);
     elements.stressStatus.textContent = "Baseline restored exactly." + (edited ? " Edits made during the stress test were dropped." : "");
     elements.stressCompareButton.focus();
@@ -3459,7 +3494,9 @@
       return null;
     }
     const session = calibrationSession;
-    const responses = { topicConfidence: {} };
+    // Null-prototype map: a topic id such as __proto__ or toString becomes a plain own key
+    // instead of mutating the prototype, so live Quick-Check scoring works for any valid id.
+    const responses = { topicConfidence: Object.create(null) };
     if (session.hasBuiltinChecks) {
       const answers = [];
       for (let index = 0; index < session.checks.length; index += 1) {
@@ -3568,13 +3605,18 @@
     const cardBg = styles.getPropertyValue("--card").trim() || "#FFFFFF";
 
     const results = preview.scored.topicResults;
+    // Distinguish self-rated from verified recall everywhere: the legend and every SVG
+    // accessible name must never call a self-rated custom course "Verified recall".
+    const isSelfRated = preview.scored.verifiedSource === "self_rated_quiz";
+    const recallDotLabel = isSelfRated ? "Self-rated recall" : "Verified recall";
+    const recallAriaLabel = isSelfRated ? "self-rated" : "verified";
 
     // Legend row as readable HTML, not SVG text.
     const legend = document.createElement("div");
     legend.className = "calibration-strip-legend";
     const legendItems = [
       { color: inkColor, fill: cardBg, label: "Your confidence", hollow: true },
-      { color: primaryColor, fill: primaryColor, label: "Verified recall", hollow: false }
+      { color: primaryColor, fill: primaryColor, label: recallDotLabel, hollow: false }
     ];
     legendItems.forEach(function addLegendItem(item) {
       const span = document.createElement("span");
@@ -3637,8 +3679,8 @@
         class: "calibration-strip-plot",
         role: "img",
         "aria-label": result.tested === false
-          ? result.topicName + ": Untested, self-rated confidence " + Math.round(result.selfConfidence * 100) + "%, no verified recall"
-          : result.topicName + ": confidence " + Math.round(result.selfConfidence * 100) + "%, verified " + Math.round(result.verifiedRecall * 100) + "%",
+          ? result.topicName + ": Untested, self-rated confidence " + Math.round(result.selfConfidence * 100) + "%, no " + recallAriaLabel + " recall"
+          : result.topicName + ": confidence " + Math.round(result.selfConfidence * 100) + "%, " + recallAriaLabel + " " + Math.round(result.verifiedRecall * 100) + "%",
         preserveAspectRatio: "xMidYMid meet"
       });
       const midY = plotHeight / 2;
@@ -3726,10 +3768,19 @@
     const vsLabel = isSelfRated ? "vs self-rated" : "vs verified";
     const sourceLabel = scored.hasBuiltinChecks ? "3-question concept check" : "self-rated quiz";
     const parts = [];
+    // Report Mean Absolute Error alongside signed bias so canceling +/- errors are visible
+    // as mixed evidence rather than a misleading "calibrated" label.
+    const maeText = scored.meanAbsoluteError != null
+      ? " Mean absolute error " + percent(scored.meanAbsoluteError * 100, 1) + " (signed bias " + (scored.overallBias > 0 ? "+" : "") + percent(scored.overallBias * 100, 1) + ")."
+      : "";
+    const mixedNote = scored.mixedEvidence
+      ? " Large errors in both directions cancel out, so this is mixed evidence, not a clean calibration."
+      : "";
     parts.push("<p class='calibration-summary'>" +
       escapeHtml(scored.courseName) + ": " + recallLabel + " " + percent(scored.verifiedRecall * 100) +
       " (" + sourceLabel + "). Overall calibration: " +
       calibrationClassificationBadge(scored.overallClassification) +
+      maeText + mixedNote +
       "</p>");
 
     // Per-topic calibration results. Untested topics render a distinct "Untested" state with
@@ -3922,7 +3973,7 @@
     }
     let link;
     try {
-      link = inviteBaseUrl() + engine.planShareHash(validation.workspace);
+      link = inviteBaseUrl() + engine.planShareHash(validation.workspace, state.strategy);
     } catch (error) {
       elements.shareStatus.textContent = error.message;
       return;
@@ -3937,7 +3988,7 @@
     function copiedMessage() {
       elements.shareStatus.textContent = localOnly ?
         "Link copied, but ExamBridge is open from this computer, so the link only opens here. Share it from the hosted copy so your pod can open it." :
-        "Share link copied. It holds your whole workspace inside the link itself; nothing is uploaded.";
+        "Share link copied. It holds your whole workspace and your " + strategyName(state.strategy) + " strategy inside the link itself, so your pod sees the identical schedule; nothing is uploaded.";
     }
     function selectForManualCopy() {
       elements.shareLinkOutput.hidden = false;
@@ -3945,7 +3996,7 @@
       elements.shareLinkOutput.select();
       elements.shareStatus.textContent = localOnly ?
         "Copy the selected link. ExamBridge is open from this computer, so it only opens here; share it from the hosted copy." :
-        "Copy the selected link and send it to your study pod.";
+        "Copy the selected link and send it to your study pod. It carries your " + strategyName(state.strategy) + " strategy so they see the same schedule.";
     }
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(link).then(copiedMessage, selectForManualCopy);
@@ -3974,9 +4025,15 @@
     banner.className = "invite-banner";
     const workspace = pendingPlanShare.workspace;
     const courseNames = workspace.courses.map(function pickName(course) { return course.name; });
+    // State the baseline behavior clearly: a v2 link carries the sender's strategy and loading
+    // applies it so the recipient sees the identical schedule; a v1 link carries no strategy,
+    // so the recipient keeps their current one.
+    const strategyNote = pendingPlanShare.strategy
+      ? " It carries the sender's " + escapeHtml(strategyName(pendingPlanShare.strategy)) + " strategy, and loading applies it so you see the identical schedule."
+      : " This older link carries no strategy, so loading keeps your current " + escapeHtml(strategyName(state.strategy)) + " strategy.";
     banner.innerHTML = "<strong>Shared plan link: " + escapeHtml(workspace.meta.name || "Finals week") + ".</strong> " +
       escapeHtml(courseNames.length + (courseNames.length === 1 ? " course" : " courses") + " (" + courseNames.join(", ") + "), start " + workspace.meta.startDate + ". ") +
-      "Loading replaces your current workspace only when you press Load plan; your autosave is untouched until then. " +
+      "Loading replaces your current workspace only when you press Load plan; your autosave is untouched until then." + strategyNote + " " +
       "<span class='action-row compact-actions'><button type='button' class='small-button primary-button' data-plan-action='load'>Load plan</button>" +
       "<button type='button' class='small-button' data-plan-action='dismiss'>Dismiss</button></span>";
   }
@@ -3998,6 +4055,12 @@
     if (button.dataset.planAction === "load" && pendingPlanShare.valid) {
       // decodePlanShare already returned a fresh, strictly validated copy owned by this load.
       state.workspace = pendingPlanShare.workspace;
+      // A v2 link carries the sender's strategy; apply it so the recipient sees the identical
+      // schedule. A v1 link carries none, so the recipient keeps their current strategy.
+      const loadedStrategy = pendingPlanShare.strategy;
+      if (loadedStrategy) {
+        state.strategy = loadedStrategy;
+      }
       stressTest = null;
       state.presetId = typeof state.workspace.meta.presetId === "string" && presets.factories[state.workspace.meta.presetId] ? state.workspace.meta.presetId : state.presetId;
       pendingPlanShare = null;
@@ -4007,7 +4070,9 @@
       renderCourseEditor();
       renderPodEditor();
       recompute(false);
-      elements.shareStatus.textContent = "Loaded the shared plan into your workspace.";
+      elements.shareStatus.textContent = loadedStrategy
+        ? "Loaded the shared plan with the sender's " + strategyName(loadedStrategy) + " strategy, so the schedule matches theirs exactly."
+        : "Loaded the shared plan. This older link carried no strategy, so your current " + strategyName(state.strategy) + " strategy stays in force.";
       return;
     }
     pendingPlanShare = null;
@@ -4037,15 +4102,39 @@
     }
   }
 
+  // Advisor analysis for exports must describe the SAME workspace as the exported blocks.
+  // When a what-if shock preview is active, the on-screen advisor diagnoses the preview
+  // workspace, but the export must never mix that preview diagnosis into the committed
+  // plan's Markdown or print output. Recompute against the committed workspace instead.
+  function advisorForExport() {
+    if (draftInvalid || !lastValidWorkspace) {
+      return { analysis: null, recovery: null };
+    }
+    const shockScopeActive = Boolean(shockPreview && shockPreview.workspace && shockSelection.length);
+    if (!shockScopeActive) {
+      return { analysis: advisorAnalysis, recovery: advisorRecovery };
+    }
+    try {
+      const analysis = engine.analyzeBottleneck(state.workspace, state.strategy);
+      const recovery = analysisHasRecoveryTarget(analysis)
+        ? engine.suggestRecovery(state.workspace, state.strategy)
+        : null;
+      return { analysis, recovery };
+    } catch (error) {
+      return { analysis: null, recovery: null };
+    }
+  }
+
   function markdownForActivePlan() {
     if (!activeResult) {
       return "";
     }
     const base = engine.exportMarkdownBrief(activeResult, podResult);
-    if (!advisorAnalysis) {
+    const exported = advisorForExport();
+    if (!exported.analysis) {
       return base;
     }
-    const advisorMd = engine.exportBottleneckMarkdown(advisorAnalysis, advisorRecovery);
+    const advisorMd = engine.exportBottleneckMarkdown(exported.analysis, exported.recovery);
     return base.replace(/\nGenerated offline by ExamBridge\.\n$/, "\n" + advisorMd + "\n\nGenerated offline by ExamBridge.\n");
   }
 
@@ -4054,7 +4143,15 @@
       elements.printBrief.innerHTML = "";
       return;
     }
-    const metrics = [
+    // Zero-capacity consistency: never print a vacuous "100% daily balance at peak 0".
+    const zeroCapacity = activeResult.metrics.totalMinutes === 0;
+    const metrics = zeroCapacity ? [
+      ["Weakest topic", "No study time"],
+      ["Exam-day recall", "No study time (decay-only estimate)"],
+      ["Study", "0 min"],
+      ["Daily balance", "No study"],
+      ["Sleep protected", sleepHours(activeResult.metrics) + ", " + sleepDetail(activeResult.metrics).toLowerCase()]
+    ] : [
       ["Weakest topic", percent(activeResult.metrics.worstTopicRecallPercent)],
       ["Exam-day recall", percent(activeResult.metrics.examRecallPercent)],
       ["Study", activeResult.metrics.totalMinutes + " min"],
@@ -4088,31 +4185,45 @@
         return "<tr><td>" + escapeHtml(load.name) + "</td><td>" + load.teachingMinutes + " min</td><td>" + load.learningMinutes + " min</td></tr>";
       }).join("") + "</tbody></table>" : "";
     let advisorPrint = "";
-    if (advisorAnalysis && advisorAnalysis.hasBottleneck) {
+    const exportedAdvisor = advisorForExport();
+    if (exportedAdvisor.analysis && exportedAdvisor.analysis.hasBottleneck) {
       advisorPrint = "<h2>Bottleneck advisor</h2>" +
-        "<p><strong>" + escapeHtml(bottleneckTypeLabel(advisorAnalysis.reason)) + "</strong> (severity " + advisorAnalysis.severity + "): " + escapeHtml(advisorAnalysis.detail) + "</p>";
-      if (advisorRecovery && advisorRecovery.ok && advisorRecovery.deltas) {
-        const d = advisorRecovery.deltas;
-        advisorPrint += "<p>Recovery: " + escapeHtml(advisorRecovery.message) + " Exam recall " +
-          percent(advisorRecovery.before.examRecallPercent) + " to " + percent(advisorRecovery.after.examRecallPercent) +
+        "<p><strong>" + escapeHtml(bottleneckTypeLabel(exportedAdvisor.analysis.reason)) + "</strong> (severity " + exportedAdvisor.analysis.severity + "): " + escapeHtml(exportedAdvisor.analysis.detail) + "</p>";
+      if (exportedAdvisor.recovery && exportedAdvisor.recovery.ok && exportedAdvisor.recovery.deltas) {
+        const d = exportedAdvisor.recovery.deltas;
+        // Label as a proposal with the metric it improves; reserve "applied" for a recorded commit.
+        const improved = [];
+        if (d.examRecallPercent > 0) {
+          improved.push("exam recall");
+        }
+        if (d.worstTopicRecallPercent > 0) {
+          improved.push("weakest-topic recall");
+        }
+        advisorPrint += "<p>Recovery proposal (not yet applied)" + (improved.length ? ", improves " + escapeHtml(improved.join(", ")) : "") + ": " + escapeHtml(exportedAdvisor.recovery.message) + " Exam recall " +
+          percent(exportedAdvisor.recovery.before.examRecallPercent) + " to " + percent(exportedAdvisor.recovery.after.examRecallPercent) +
           " (" + (d.examRecallPercent >= 0 ? "+" : "") + d.examRecallPercent.toFixed(1) + "%), weakest topic " +
-          percent(advisorRecovery.before.worstTopicRecallPercent) + " to " + percent(advisorRecovery.after.worstTopicRecallPercent) +
+          percent(exportedAdvisor.recovery.before.worstTopicRecallPercent) + " to " + percent(exportedAdvisor.recovery.after.worstTopicRecallPercent) +
           " (" + (d.worstTopicRecallPercent >= 0 ? "+" : "") + d.worstTopicRecallPercent.toFixed(1) + "%).</p>";
-      } else if (advisorRecovery && !advisorRecovery.ok) {
-        advisorPrint += "<p>" + escapeHtml(advisorRecovery.message) + "</p>";
+      } else if (exportedAdvisor.recovery && !exportedAdvisor.recovery.ok) {
+        advisorPrint += "<p>" + escapeHtml(exportedAdvisor.recovery.message) + "</p>";
       }
-    } else if (advisorAnalysis) {
-      advisorPrint = "<h2>Bottleneck advisor</h2><p>" + escapeHtml(advisorAnalysis.message) + "</p>";
+    } else if (exportedAdvisor.analysis) {
+      advisorPrint = "<h2>Bottleneck advisor</h2><p>" + escapeHtml(exportedAdvisor.analysis.message) + "</p>";
     }
     let calibrationPrint = "";
     if (calibrationPreview && calibrationPreview.ok && calibrationPreview.scored) {
       const scored = calibrationPreview.scored;
       const isSelfRated = scored.verifiedSource === "self_rated_quiz";
       const printRecallLabel = isSelfRated ? "Self-rated recall" : "Verified recall";
+      const printMae = scored.meanAbsoluteError != null
+        ? " Mean absolute error " + percent(scored.meanAbsoluteError * 100, 1) + " (signed bias " + (scored.overallBias > 0 ? "+" : "") + percent(scored.overallBias * 100, 1) + ")."
+        : "";
+      const printMixed = scored.mixedEvidence ? " Mixed evidence: large errors in both directions cancel." : "";
       calibrationPrint = "<h2>Readiness calibration: " + escapeHtml(scored.courseName) + "</h2>" +
         "<p>" + printRecallLabel + " " + percent(scored.verifiedRecall * 100) +
         " (" + (scored.hasBuiltinChecks ? "3-question concept check" : "self-rated quiz") +
-        "). Overall calibration: <span class='print-calibration-badge'>" + escapeHtml(scored.overallClassification) + "</span>. " +
+        "). Overall calibration: <span class='print-calibration-badge'>" + escapeHtml(scored.overallClassification) + "</span>." +
+        printMae + printMixed + " " +
         "Exam-day recall " + percent(calibrationPreview.before.examRecallPercent) + " to " + percent(calibrationPreview.after.examRecallPercent) +
         " (" + signedCalibrationPercent(calibrationPreview.deltas.examRecallPercent) + "). " +
         "Sleep guard " + (calibrationPreview.invariants.sleepGuardHolds ? "holds" : "broken") +
@@ -4582,7 +4693,10 @@
     });
     elements.exportJsonButton.addEventListener("click", function onExportJson() {
       const validation = engine.validateWorkspace(state.workspace);
-      elements.jsonIo.value = validation.valid ? engine.exportWorkspaceJSON(validation.workspace) : JSON.stringify(state.workspace, null, 2);
+      // Export a v2 plan file that carries the active strategy alongside the workspace, so
+      // importing on another device reproduces the identical schedule. Bare v1 workspace JSON
+      // still imports cleanly (it carries no strategy, so the current one is kept).
+      elements.jsonIo.value = validation.valid ? engine.exportPlanFileJSON(validation.workspace, state.strategy) : JSON.stringify(state.workspace, null, 2);
       if (validation.valid) {
         // Import is stricter than autosave about finished blocks, so say so before the file leaves.
         const importable = engine.validateWorkspace(validation.workspace, { strictProgress: true });
@@ -4594,12 +4708,17 @@
       elements.jsonIo.select();
     });
     elements.importJsonButton.addEventListener("click", function onImportJson() {
-      const imported = engine.importWorkspaceJSON(elements.jsonIo.value);
+      const imported = engine.importPlanFileJSON(elements.jsonIo.value);
       if (!imported.valid) {
         renderValidation(imported.errors);
         return;
       }
       state.workspace = imported.workspace;
+      // A v2 plan file carries the sender's strategy; apply it for an identical schedule. A
+      // bare v1 workspace carries none, so the current strategy stays in force.
+      if (imported.strategy) {
+        state.strategy = imported.strategy;
+      }
       stressTest = null;
       progressNote = "";
       state.presetId = typeof state.workspace.meta.presetId === "string" && presets.factories[state.workspace.meta.presetId] ? state.workspace.meta.presetId : state.presetId;

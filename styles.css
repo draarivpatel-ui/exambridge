@@ -353,6 +353,12 @@ input[type="range"] {
   accent-color: var(--accent);
 }
 
+/* P2: the preset select must be wide enough that "Four-person study pod" never clips
+   at 390px or 320px viewports. */
+#preset-select {
+  min-width: min(100%, 15rem);
+}
+
 .range-control {
   justify-content: space-between;
 }
@@ -1957,6 +1963,12 @@ html[data-theme="dark"] button.shock-toggle.active {
   border: 1px solid var(--border-strong);
 }
 
+.calibration-classification-badge.mixed {
+  background: var(--card-warm);
+  color: var(--accent);
+  border: 1px dashed var(--accent);
+}
+
 .calibration-classification-badge.untested {
   background: var(--card);
   color: var(--muted);
@@ -2415,6 +2427,14 @@ html[data-theme="dark"] button.shock-toggle.active {
     padding: 1.5pt 2.5pt;
     text-align: left;
     vertical-align: top;
+  }
+
+  /* P2: keep date and time tokens together so Letter/A4 print never splits
+     "09:00-09:45" or "Mon 05-18" across lines. Only the leading date/time
+     columns get nowrap; the final descriptive column wraps normally. */
+  .print-brief td:first-child,
+  .print-brief td:nth-child(2) {
+    white-space: nowrap;
   }
 
   /* Keep each major section together so the brief flows onto one page cleanly. */

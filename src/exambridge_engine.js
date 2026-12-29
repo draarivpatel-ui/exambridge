@@ -117,7 +117,10 @@
       return value.map(canonicalValue);
     }
     if (isPlainObject(value)) {
-      const output = {};
+      // Null prototype: a key such as __proto__ or toString becomes a plain own property
+      // instead of mutating the prototype or colliding with an inherited member, so canonical
+      // fingerprinting of calibration confidence maps keyed by arbitrary topic IDs is exact.
+      const output = Object.create(null);
       Object.keys(value).sort().forEach(function copySorted(key) {
         output[key] = canonicalValue(value[key]);
       });
@@ -3151,7 +3154,14 @@
     const items = [];
     students.forEach(function eachLearner(learner) {
       topics.forEach(function eachTopic(topic) {
-        const learnerConfidence = learner.confidence[topic] == null ? 1 : learner.confidence[topic];
+        // P1-6: never invent a rating. A learner who never rated this subject is not
+        // scheduled for tutoring in it, and a teacher who never rated it cannot teach it.
+        // Object.prototype.hasOwnProperty.call also keeps inherited names such as toString
+        // from being mistaken for a real rating.
+        if (!Object.prototype.hasOwnProperty.call(learner.confidence, topic)) {
+          return;
+        }
+        const learnerConfidence = learner.confidence[topic];
         if (learnerConfidence > 2) {
           return;
         }
@@ -3160,7 +3170,10 @@
           if (teacher.id === learner.id) {
             return;
           }
-          const teacherConfidence = teacher.confidence[topic] == null ? 1 : teacher.confidence[topic];
+          if (!Object.prototype.hasOwnProperty.call(teacher.confidence, topic)) {
+            return;
+          }
+          const teacherConfidence = teacher.confidence[topic];
           if (teacherConfidence < 4) {
             return;
           }
@@ -3319,7 +3332,12 @@
       const list = [];
       students.forEach(function eachLearner(learner) {
         topics.forEach(function eachTopic(topic) {
-          const learnerConfidence = learner.confidence[topic] == null ? 1 : learner.confidence[topic];
+          // P1-6: never invent a rating for a subject a learner never rated. Both the
+          // learner and the teacher must have an explicit confidence entry for the topic.
+          if (!Object.prototype.hasOwnProperty.call(learner.confidence, topic)) {
+            return;
+          }
+          const learnerConfidence = learner.confidence[topic];
           const taughtKey = learner.id + "|" + topic;
           if (learnerConfidence > 2 || taught.has(taughtKey)) {
             return;
@@ -3328,7 +3346,10 @@
             if (teacher.id === learner.id) {
               return;
             }
-            const teacherConfidence = teacher.confidence[topic] == null ? 1 : teacher.confidence[topic];
+            if (!Object.prototype.hasOwnProperty.call(teacher.confidence, topic)) {
+              return;
+            }
+            const teacherConfidence = teacher.confidence[topic];
             if (teacherConfidence < 4) {
               return;
             }
@@ -3395,7 +3416,9 @@
         teacherConfidence: candidate.teacherConfidence,
         learnerConfidence: candidate.learnerConfidence,
         minutes: sessionMinutes,
-        masteryLift: candidate.lift,
+        // Named for what it actually computes: the confidence rating gap between teacher and
+        // learner multiplied by scheduled minutes. It is not a measured learning gain.
+        ratingGapMinutes: candidate.lift,
         day: weekly.day,
         startMin: weekly.startMin,
         endMin: weekly.endMin,
@@ -3489,7 +3512,7 @@
       fullIntersection,
       matches,
       teachingLoads: loads,
-      totalMasteryLift: round(matches.reduce(function sumLift(sum, match) { return sum + match.masteryLift; }, 0), 4),
+      totalRatingGapMinutes: round(matches.reduce(function sumLift(sum, match) { return sum + match.ratingGapMinutes; }, 0), 4),
       teachingLoadSpreadMinutes: maxTeach - minTeach,
       teachingBalanceIndex: round(jainFairness(teachValues), 6)
     };
@@ -3766,6 +3789,8 @@
       lines.push("");
       lines.push("## Peer teaching plan");
       lines.push("");
+      lines.push("These pairings are independent peer-study suggestions, not reserved blocks in the solo schedule. Confirm times with your partner before relying on them.");
+      lines.push("");
       lines.push("| Day | Time | Teacher | Learner | Topic |");
       lines.push("| --- | --- | --- | --- | --- |");
       podResult.matches.forEach(function eachMatch(match) {
@@ -3894,6 +3919,64 @@
     { id: "protect_sleep", label: "Protect more sleep (raise sleep guard 1h, up to 10h)" }
   ]);
 
+  // Absolute-minute interval for one exam sitting on a given plan day. Overnight sittings
+  // extend past midnight, so the end can exceed (day + 1) * DAY_MINUTES; both exam-move paths
+  // share this exact computation so a late sitting is never split across two days differently.
+  function examSittingInterval(course, day) {
+    const duration = course.examDurationMinutes || DEFAULTS.examDurationMinutes;
+    const start = day * DAY_MINUTES + Math.floor(course.examHour * 60 + EPSILON);
+    const end = day * DAY_MINUTES + Math.ceil(course.examHour * 60 + duration - EPSILON);
+    return { start, end };
+  }
+
+  // Absolute-minute interval for one finished (completed) study block.
+  function completedBlockInterval(entry) {
+    const start = entry.day * DAY_MINUTES + entry.startMin;
+    return { start, end: start + entry.minutes };
+  }
+
+  function intervalsOverlap(a, b) {
+    return a.start < b.end - EPSILON && b.start < a.end - EPSILON;
+  }
+
+  // Shared strict interval-collision guard for BOTH exam-move paths (What-If Exam Shock
+  // "exam_earlier" and Stress-Test "quiz_compression"). Returns a list of plain-language
+  // conflict descriptions; an empty list means the move is feasible. The guard covers:
+  //   1. every completed block in ANY course whose interval overlaps the moved sitting
+  //      (finished work is never discarded or overlapped to make a scenario fit),
+  //   2. every completed block in the moving course that would end after the moved exam
+  //      (stranded finished work fails strict re-import),
+  //   3. every other exam sitting, including overnight sittings that spill past midnight.
+  // Candidates are filtered by this guard BEFORE ranking, so a conflicting move is rejected
+  // and the next feasible exam is tried instead.
+  function examMoveConflicts(workspace, course, newDay) {
+    const conflicts = [];
+    const moved = examSittingInterval(course, newDay);
+    const movedExamTimeDays = newDay + course.examHour / 24;
+    const progress = workspace.progress || emptyProgress();
+    progress.completed.forEach(function checkCompleted(entry) {
+      if (intervalsOverlap(moved, completedBlockInterval(entry))) {
+        conflicts.push("overlaps a finished block on day " + entry.day + " at " + hourLabel(entry.startMin));
+        return;
+      }
+      if (entry.courseId === course.id) {
+        const blockEndDays = (entry.day * DAY_MINUTES + entry.startMin + entry.minutes) / DAY_MINUTES;
+        if (blockEndDays > movedExamTimeDays + EPSILON) {
+          conflicts.push("strands a finished " + course.name + " block on day " + entry.day + " after the moved exam");
+        }
+      }
+    });
+    workspace.courses.forEach(function checkOtherExam(other) {
+      if (other.id === course.id) {
+        return;
+      }
+      if (intervalsOverlap(moved, examSittingInterval(other, other.examDay))) {
+        conflicts.push("overlaps the " + other.name + " exam on day " + other.examDay);
+      }
+    });
+    return conflicts;
+  }
+
   // Every transform ends here: mutate a deep copy, then re-validate. A transform that would
   // produce an invalid workspace reports ok: false with the validation error instead of throwing.
   // Like the student's own live plan, this validation is not strict about finished blocks: a
@@ -3909,6 +3992,26 @@
     return { ok: true, workspace: validation.workspace };
   }
 
+  // A day only counts as a schedulable study day when at least one free window holds a
+  // block-sized piece that ends at or before the latest exam start. A window that opens only
+  // after the final exam has passed can never hold useful review, so it must not be treated
+  // as an open day that a sick day or crunch can "lose". All math is in absolute minutes so
+  // within-day window offsets and cross-day exam timestamps compare correctly.
+  function hasLegalPreExamSlot(workspace, day, freeWindows) {
+    const blockMinutes = workspace.settings.blockMinutes;
+    const latestExamStartAbs = workspace.courses.reduce(function latest(maximum, course) {
+      return Math.max(maximum, course.examDay * DAY_MINUTES + Math.floor(course.examHour * 60 + EPSILON));
+    }, 0);
+    const dayStartAbs = day * DAY_MINUTES;
+    const windows = freeWindows.get(day) || [];
+    return windows.some(function fitsPreExam(window) {
+      const windowStartAbs = dayStartAbs + window.startMin;
+      const windowEndAbs = dayStartAbs + window.endMin;
+      const latestUsefulStartAbs = Math.min(windowEndAbs - blockMinutes, latestExamStartAbs - blockMinutes);
+      return latestUsefulStartAbs >= windowStartAbs;
+    });
+  }
+
   function shockSickDay(workspace) {
     const progress = workspace.progress || emptyProgress();
     const skipped = new Set(progress.skippedDays);
@@ -3916,8 +4019,9 @@
     const availability = availabilityByDay(workspace);
     const blockMinutes = workspace.settings.blockMinutes;
     // Only days with at least one genuinely free window (after blocked commitments, exams,
-    // and the sleep guard) that can fit a whole block are feasible sick-day targets. A day
-    // whose only availability is fully blocked by a commitment has zero impact and is skipped.
+    // and the sleep guard) that can fit a whole block BEFORE the latest exam are feasible
+    // sick-day targets. A day whose only availability is fully blocked by a commitment, or
+    // whose only free time sits after the final exam, has zero impact and is skipped.
     const freeWindows = freeMinuteWindowsByDay(workspace);
     let target = -1;
     for (let day = progress.replanFromDay; day <= 21; day += 1) {
@@ -3928,8 +4032,7 @@
       if (Math.min(workspace.settings.maxDailyStudyMinutes, entry.maxMinutes) < blockMinutes) {
         continue;
       }
-      const dayFreeWindows = freeWindows.get(day) || [];
-      if (!dayFreeWindows.length) {
+      if (!hasLegalPreExamSlot(workspace, day, freeWindows)) {
         continue;
       }
       target = day;
@@ -3952,21 +4055,18 @@
 
   function shockExamEarlier(workspace) {
     const replanFromDay = workspace.progress ? workspace.progress.replanFromDay : 0;
-    const completed = workspace.progress ? workspace.progress.completed : [];
+    // Filter by the shared strict interval guard BEFORE ranking: an exam on the first plan
+    // day or already in the past cannot move earlier, and a move that would overlap any
+    // finished block (in any course) or any other exam sitting is rejected so the next
+    // feasible exam is tried instead.
     const candidates = workspace.courses.filter(function upcoming(course) {
-      // An exam on the first plan day or already in the past cannot move earlier, and a move
-      // that would strand a finished block after the exam is not a real option.
       if (course.examDay <= Math.max(1, replanFromDay)) {
         return false;
       }
-      const movedExamTime = (course.examDay - 1) + course.examHour / 24;
-      return !completed.some(function endsAfterMovedExam(entry) {
-        return entry.courseId === course.id &&
-          (entry.day * DAY_MINUTES + entry.startMin + entry.minutes) / DAY_MINUTES > movedExamTime + EPSILON;
-      });
+      return examMoveConflicts(workspace, course, course.examDay - 1).length === 0;
     });
     if (!candidates.length) {
-      return { ok: false, error: "no upcoming exam can move one day earlier" };
+      return { ok: false, error: "no upcoming exam can move one day earlier without overlapping finished work or another exam" };
     }
     function meanDifficulty(course) {
       const total = course.topics.reduce(function sumDifficulty(sum, topic) { return sum + topic.difficulty; }, 0);
@@ -3984,6 +4084,12 @@
       });
     });
     if (result.ok) {
+      // Guarantee the moved workspace remains strictly re-importable: every finished block
+      // must still fit the schedule under the strict importer, never discarded to fit.
+      const strict = validateWorkspace(result.workspace, { strictProgress: true });
+      if (!strict.valid) {
+        return { ok: false, error: "moving " + hardest.name + " one day earlier would strand finished work: " + strict.errors[0] };
+      }
       result.courseId = hardest.id;
       result.courseName = hardest.name;
     }
@@ -4120,7 +4226,8 @@
   const STRESS_QUIZ_DAYS = 2;
 
   // Days that can still hold new study: not past, not a day off, no finished block yet, a cap
-  // that fits a block, and at least one genuinely free block-sized window.
+  // that fits a block, and at least one genuinely free block-sized window that ends before
+  // the latest exam (a post-exam window is never a schedulable study day).
   function openStudyDays(workspace) {
     const progress = workspace.progress || emptyProgress();
     const finishedDays = new Set(progress.completed.map(function dayOf(entry) { return entry.day; }));
@@ -4129,7 +4236,7 @@
       return entry.day >= progress.replanFromDay && entry.day <= maxExamDay(workspace) &&
         !progress.skippedDays.includes(entry.day) && !finishedDays.has(entry.day) &&
         Math.min(workspace.settings.maxDailyStudyMinutes, entry.maxMinutes) >= workspace.settings.blockMinutes &&
-        (freeWindows.get(entry.day) || []).length > 0;
+        hasLegalPreExamSlot(workspace, entry.day, freeWindows);
     }).map(function dayOf(entry) { return entry.day; }).sort(function byDay(a, b) { return a - b; });
   }
 
@@ -4187,23 +4294,19 @@
   }
 
   // The soonest exam that can really move two days earlier does. It may not land in the past,
-  // strand a finished block, or overlap another exam. A weekday landing beats a weekend one.
+  // overlap any finished block in any course, strand finished work, or overlap another exam
+  // sitting (including overnight sittings). The shared strict interval guard filters
+  // candidates BEFORE ranking, so a conflicting move is rejected and the next feasible exam
+  // is tried. A weekday landing beats a weekend one; ties break by soonest exam, then id,
+  // which is the documented weekday-first then chronological ordering.
   function stressQuizCompression(workspace) {
     const progress = workspace.progress || emptyProgress();
-    function sitting(course, day) {
-      const start = day * DAY_MINUTES + course.examHour * 60;
-      return { start, end: start + (course.examDurationMinutes || DEFAULTS.examDurationMinutes) };
-    }
     const candidates = workspace.courses.filter(function canMove(course) {
-      const moved = sitting(course, course.examDay - STRESS_QUIZ_DAYS);
-      return course.examDay - STRESS_QUIZ_DAYS >= Math.max(1, progress.replanFromDay) &&
-        !progress.completed.some(function endsAfter(entry) {
-          return entry.courseId === course.id && entry.day * DAY_MINUTES + entry.startMin + entry.minutes > moved.start + EPSILON;
-        }) &&
-        !workspace.courses.some(function collides(other) {
-          const fixed = sitting(other, other.examDay);
-          return other.id !== course.id && moved.start < fixed.end && fixed.start < moved.end;
-        });
+      const toDay = course.examDay - STRESS_QUIZ_DAYS;
+      if (toDay < Math.max(1, progress.replanFromDay)) {
+        return false;
+      }
+      return examMoveConflicts(workspace, course, toDay).length === 0;
     }).map(function rank(course) {
       const weekday = planWeekday(workspace, course.examDay - STRESS_QUIZ_DAYS);
       return { course, weekend: weekday === 0 || weekday === 6 ? 1 : 0 };
@@ -4211,13 +4314,20 @@
       return a.weekend - b.weekend || a.course.examDay - b.course.examDay || a.course.id.localeCompare(b.course.id);
     });
     if (!candidates.length) {
-      return { ok: false, error: "no upcoming exam can move two days earlier" };
+      return { ok: false, error: "no upcoming exam can move two days earlier without overlapping finished work or another exam" };
     }
     const target = candidates[0].course;
     const toDay = target.examDay - STRESS_QUIZ_DAYS;
     const result = finishShock(workspace, function moveExam(next) {
       next.courses.find(function match(course) { return course.id === target.id; }).examDay = toDay;
     });
+    if (result.ok) {
+      // Guarantee the moved workspace remains strictly re-importable after Apply.
+      const strict = validateWorkspace(result.workspace, { strictProgress: true });
+      if (!strict.valid) {
+        return { ok: false, error: "moving " + target.name + " two days earlier would strand finished work: " + strict.errors[0] };
+      }
+    }
     return result.ok ? Object.assign(result, {
       days: [toDay],
       courseId: target.id,
@@ -4248,7 +4358,10 @@
     });
     return Object.assign(shockPlanSummary(scheduleResult), {
       weakestTopicName: weakest.name,
-      dailyMinutes: scheduleResult.metrics.dailyLoads.slice()
+      dailyMinutes: scheduleResult.metrics.dailyLoads.slice(),
+      // Zero-capacity honesty: with no scheduled study the recall figures are raw decay
+      // estimates, not plan metrics, and the balance index is a vacuous 100%.
+      zeroCapacity: scheduleResult.metrics.totalMinutes === 0
     });
   }
 
@@ -4307,32 +4420,48 @@
     };
   }
 
-  // Zero-backend shareable plan links (v13). The whole validated workspace travels inside the
-  // URL fragment as base64url JSON through the same hand-written UTF-8 and base64url codec the
-  // pod invites use, so a study pod can share an exact plan with nothing uploaded anywhere.
-  const PLAN_SHARE_VERSION = 1;
+  // Zero-backend shareable plan links (v13, strategy-carrying since v23). The whole validated
+  // workspace travels inside the URL fragment as base64url JSON through the same hand-written
+  // UTF-8 and base64url codec the pod invites use, so a study pod can share an exact plan with
+  // nothing uploaded anywhere. Version 2 also carries the sender's active strategy ("s") so a
+  // recipient loads the identical schedule instead of silently re-planning under their own
+  // strategy. Version 1 links (workspace only) still decode: they carry no strategy, so the
+  // recipient keeps their current strategy, which is the documented v1 default.
+  const PLAN_SHARE_VERSION = 2;
+  const PLAN_SHARE_V1 = 1;
   const MAX_PLAN_SHARE_LENGTH = 16000;
+  const VALID_STRATEGIES = Object.freeze(["spaced_optimal", "cram_last_minute", "equal_time"]);
 
-  function encodePlanShare(inputWorkspace) {
+  function isValidStrategy(strategy) {
+    return typeof strategy === "string" && VALID_STRATEGIES.includes(strategy);
+  }
+
+  function encodePlanShare(inputWorkspace, strategy) {
     const workspace = normalizeWorkspace(inputWorkspace);
-    const token = base64UrlEncodeBytes(utf8Encode(JSON.stringify({ v: PLAN_SHARE_VERSION, w: workspace })));
+    const payload = { v: PLAN_SHARE_VERSION, w: workspace };
+    if (isValidStrategy(strategy)) {
+      payload.s = strategy;
+    }
+    const token = base64UrlEncodeBytes(utf8Encode(JSON.stringify(payload)));
     if (token.length > MAX_PLAN_SHARE_LENGTH) {
       throw new RangeError("this workspace is too large to fit in one share link");
     }
     return token;
   }
 
-  function planShareHash(inputWorkspace) {
-    return "#plan=" + encodePlanShare(inputWorkspace);
+  function planShareHash(inputWorkspace, strategy) {
+    return "#plan=" + encodePlanShare(inputWorkspace, strategy);
   }
 
   function rejectPlanShare(errors) {
-    return { valid: false, errors: errors.slice().sort(), workspace: null };
+    return { valid: false, errors: errors.slice().sort(), workspace: null, strategy: null, version: null };
   }
 
   // Strict decoding: length cap, canonical base64url, strict UTF-8, JSON, a hostile-key scan, a
-  // known version, and finally the strict workspace importer (finished blocks must fit the
-  // schedule). Anything malformed comes back as sorted errors, never a throw.
+  // known version (1 or 2), and finally the strict workspace importer (finished blocks must fit
+  // the schedule). Anything malformed comes back as sorted errors, never a throw. The returned
+  // strategy is the sender's strategy for v2 links that carry one, or null for v1 links and v2
+  // links without a strategy field, so the caller can apply a clear default.
   function decodePlanShare(token) {
     if (typeof token !== "string" || token.length === 0) {
       return rejectPlanShare(["share link is empty"]);
@@ -4363,12 +4492,20 @@
       return rejectPlanShare(["share link must hold an object"]);
     }
     Object.keys(payload).forEach(function checkKey(key) {
-      if (key !== "v" && key !== "w") {
+      if (key !== "v" && key !== "w" && key !== "s") {
         errors.push("share." + key + " is not a known share field");
       }
     });
-    if (payload.v !== PLAN_SHARE_VERSION) {
-      errors.push("share.v must be " + PLAN_SHARE_VERSION);
+    if (payload.v !== PLAN_SHARE_V1 && payload.v !== PLAN_SHARE_VERSION) {
+      errors.push("share.v must be " + PLAN_SHARE_V1 + " or " + PLAN_SHARE_VERSION);
+    }
+    let strategy = null;
+    if (payload.s != null) {
+      if (!isValidStrategy(payload.s)) {
+        errors.push("share.s must be one of " + VALID_STRATEGIES.join(", "));
+      } else {
+        strategy = payload.s;
+      }
     }
     if (errors.length) {
       return rejectPlanShare(errors);
@@ -4377,7 +4514,7 @@
     if (!imported.valid) {
       return rejectPlanShare(imported.errors.map(function prefix(error) { return "share " + error; }));
     }
-    return { valid: true, errors: [], workspace: imported.workspace };
+    return { valid: true, errors: [], workspace: imported.workspace, strategy, version: payload.v };
   }
 
   // Reads a location hash such as "#plan=..." and returns null when it is not a plan share link.
@@ -4388,6 +4525,76 @@
       return null;
     }
     return decodePlanShare(match[1]);
+  }
+
+  // Versioned JSON plan-file payloads (v23). Like the share link, a plan file now carries the
+  // sender's active strategy so importing it on another device reproduces the identical
+  // schedule. Version 2 wraps the workspace as { v: 2, strategy, workspace }. A bare workspace
+  // object (the v1 format produced by exportWorkspaceJSON) still imports cleanly: it carries no
+  // strategy, so the caller keeps the current strategy, which is the documented v1 default.
+  const PLAN_FILE_VERSION = 2;
+
+  function exportPlanFileJSON(inputWorkspace, strategy) {
+    const workspace = normalizeWorkspace(inputWorkspace);
+    const payload = { v: PLAN_FILE_VERSION, workspace };
+    if (isValidStrategy(strategy)) {
+      payload.strategy = strategy;
+    }
+    return canonicalJSONStringify(payload, 2);
+  }
+
+  // Imports either a v2 plan-file envelope or a bare v1 workspace. Returns
+  // { valid, errors, workspace, strategy, version } where strategy is null when the payload
+  // carries none (v1 bare workspace or v2 without a strategy field).
+  function importPlanFileJSON(json) {
+    if (typeof json !== "string") {
+      return { valid: false, errors: ["JSON input must be a string"], workspace: null, strategy: null, version: null };
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(json);
+    } catch (error) {
+      return { valid: false, errors: ["JSON parse error: " + error.message], workspace: null, strategy: null, version: null };
+    }
+    const errors = [];
+    scanHostileKeys(parsed, "plan", errors);
+    if (errors.length) {
+      return { valid: false, errors: errors.slice().sort(), workspace: null, strategy: null, version: null };
+    }
+    // A v2 envelope wraps the workspace; anything else is treated as a bare v1 workspace.
+    const isEnvelope = isPlainObject(parsed) && Object.prototype.hasOwnProperty.call(parsed, "v") &&
+      Object.prototype.hasOwnProperty.call(parsed, "workspace");
+    if (!isEnvelope) {
+      const result = validateWorkspace(parsed, { strictProgress: true });
+      if (!result.valid) {
+        return { valid: false, errors: result.errors, workspace: null, strategy: null, version: PLAN_SHARE_V1 };
+      }
+      return { valid: true, errors: [], workspace: result.workspace, strategy: null, version: PLAN_SHARE_V1 };
+    }
+    Object.keys(parsed).forEach(function checkKey(key) {
+      if (key !== "v" && key !== "workspace" && key !== "strategy") {
+        errors.push("plan." + key + " is not a known plan-file field");
+      }
+    });
+    if (parsed.v !== PLAN_FILE_VERSION) {
+      errors.push("plan.v must be " + PLAN_FILE_VERSION);
+    }
+    let strategy = null;
+    if (parsed.strategy != null) {
+      if (!isValidStrategy(parsed.strategy)) {
+        errors.push("plan.strategy must be one of " + VALID_STRATEGIES.join(", "));
+      } else {
+        strategy = parsed.strategy;
+      }
+    }
+    if (errors.length) {
+      return { valid: false, errors: errors.slice().sort(), workspace: null, strategy: null, version: null };
+    }
+    const result = validateWorkspace(parsed.workspace, { strictProgress: true });
+    if (!result.valid) {
+      return { valid: false, errors: result.errors.map(function prefix(error) { return "plan " + error; }), workspace: null, strategy: null, version: null };
+    }
+    return { valid: true, errors: [], workspace: result.workspace, strategy, version: parsed.v };
   }
 
   // Bottleneck & One-Click Recovery Advisor (v14). Every number below comes from the same
@@ -4862,12 +5069,20 @@
     });
   }
 
-  // Markdown rows for the bottleneck diagnostic, appended to the study brief export.
-  function exportBottleneckMarkdown(analysis, recovery) {
+  // Markdown rows for the bottleneck diagnostic, appended to the study brief export. The
+  // recovery is always labeled as a PROPOSAL with the exact metric it improves, never as
+  // "applied": the export captures the current unapplied state, and only a recorded commit
+  // (Apply Suggested Recovery) may carry an applied label. The optional scopeNote isolates a
+  // what-if preview diagnosis from the committed plan.
+  function exportBottleneckMarkdown(analysis, recovery, scopeNote) {
     const lines = [];
     lines.push("");
     lines.push("## Bottleneck advisor");
     lines.push("");
+    if (scopeNote) {
+      lines.push("_" + markdownEscape(scopeNote) + "_");
+      lines.push("");
+    }
     if (!analysis || !analysis.hasBottleneck) {
       lines.push((analysis && analysis.message) || "No significant bottleneck found.");
       return lines.join("\n");
@@ -4878,11 +5093,23 @@
     lines.push("| Severity | " + analysis.severity + " |");
     lines.push("| Why it hurts | " + markdownEscape(analysis.detail) + " |");
     if (recovery && recovery.ok && recovery.deltas) {
-      lines.push("| Recovery applied | " + markdownEscape(recovery.message) + " |");
-      lines.push("| Exam recall | " + recovery.before.examRecallPercent + "% -> " + recovery.after.examRecallPercent + "% (" + (recovery.deltas.examRecallPercent >= 0 ? "+" : "") + recovery.deltas.examRecallPercent + "%) |");
-      lines.push("| Weakest topic | " + recovery.before.worstTopicRecallPercent + "% -> " + recovery.after.worstTopicRecallPercent + "% (" + (recovery.deltas.worstTopicRecallPercent >= 0 ? "+" : "") + recovery.deltas.worstTopicRecallPercent + "%) |");
+      // Identify the exact metric this proposal improves; reserve "applied" for a recorded commit.
+      const improved = [];
+      if (recovery.deltas.examRecallPercent > 0) {
+        improved.push("exam recall");
+      }
+      if (recovery.deltas.worstTopicRecallPercent > 0) {
+        improved.push("weakest-topic recall");
+      }
+      if (recovery.deltas.bottleneckCourseRecallPercent != null && recovery.deltas.bottleneckCourseRecallPercent > 0) {
+        improved.push("bottleneck course recall");
+      }
+      const improvesText = improved.length ? " Improves: " + improved.join(", ") + "." : " No recall metric improves.";
+      lines.push("| Recovery proposal (not yet applied) | " + markdownEscape(recovery.message) + improvesText + " |");
+      lines.push("| Exam recall if applied | " + recovery.before.examRecallPercent + "% -> " + recovery.after.examRecallPercent + "% (" + (recovery.deltas.examRecallPercent >= 0 ? "+" : "") + recovery.deltas.examRecallPercent + "%) |");
+      lines.push("| Weakest topic if applied | " + recovery.before.worstTopicRecallPercent + "% -> " + recovery.after.worstTopicRecallPercent + "% (" + (recovery.deltas.worstTopicRecallPercent >= 0 ? "+" : "") + recovery.deltas.worstTopicRecallPercent + "%) |");
       if (recovery.deltas.bottleneckCourseRecallPercent != null) {
-        lines.push("| Bottleneck course | " + recovery.before.bottleneckCourseRecallPercent + "% -> " + recovery.after.bottleneckCourseRecallPercent + "% (" + (recovery.deltas.bottleneckCourseRecallPercent >= 0 ? "+" : "") + recovery.deltas.bottleneckCourseRecallPercent + "%) |");
+        lines.push("| Bottleneck course if applied | " + recovery.before.bottleneckCourseRecallPercent + "% -> " + recovery.after.bottleneckCourseRecallPercent + "% (" + (recovery.deltas.bottleneckCourseRecallPercent >= 0 ? "+" : "") + recovery.deltas.bottleneckCourseRecallPercent + "%) |");
       }
     } else if (recovery && !recovery.ok) {
       lines.push("| Recovery | " + markdownEscape(recovery.message) + " |");
@@ -5184,7 +5411,7 @@
   const CALIBRATION_SENSITIVITY = 0.6;
   const CALIBRATION_MAX_SHIFT = 0.35;
   const CALIBRATION_MAX_STABILITY = 120;
-  const CALIBRATION_CLASSIFICATIONS = Object.freeze(["overconfident", "calibrated", "underconfident"]);
+  const CALIBRATION_CLASSIFICATIONS = Object.freeze(["overconfident", "calibrated", "underconfident", "mixed"]);
 
   // Built-in deterministic concept checks for default preset courses, keyed by course id.
   // Each course has exactly three checks. Every check carries a prompt, four options, the
@@ -5308,14 +5535,14 @@
   const CALIBRATION_CHECKS = Object.freeze({
     // study_pod_four (default preset)
     calc: Object.freeze([
-      calCheck("What is the derivative of x^2 with respect to x?", ["2x", "x", "x^2", "2"], 0, 1, "calc_limits"),
+      calCheck("The limit of (sin x)/x as x approaches 0 is...", ["1", "0", "Infinity", "Undefined"], 0, 1, "calc_limits"),
       calCheck("What is the integral of 2x dx?", ["2x^2 + C", "x^2 + C", "x + C", "2 + C"], 1, 2, "calc_integrals"),
       calCheck("A function is continuous at a point when...", ["the limit exists and equals the function value", "the derivative equals zero", "the function is increasing", "the second derivative exists"], 0, 2, "calc_limits")
     ]),
     bio: Object.freeze([
       calCheck("Which organelle is the primary site of ATP production?", ["Nucleus", "Mitochondrion", "Ribosome", "Golgi apparatus"], 1, 1, "bio_cells"),
       calCheck("In DNA, adenine always pairs with...", ["Guanine", "Cytosine", "Thymine", "Uracil"], 2, 2, "bio_genetics"),
-      calCheck("Natural selection acts directly on...", ["Individual phenotypes", "Individual genotypes", "Whole populations", "Species"], 0, 2, "bio_systems")
+      calCheck("Which body system transports oxygen throughout the body?", ["Circulatory system", "Digestive system", "Skeletal system", "Nervous system"], 0, 2, "bio_systems")
     ]),
     history: Object.freeze([
       calCheck("A primary source is...", ["A firsthand account from the time period", "A textbook summary", "A modern documentary", "An encyclopedia entry"], 0, 1, "hist_sources"),
@@ -5351,7 +5578,7 @@
     ap_chem: Object.freeze([
       calCheck("A solution with pH 3 is...", ["Basic", "Neutral", "Buffered", "Acidic"], 3, 1, "acids"),
       calCheck("Le Chatelier's Principle predicts that a system at equilibrium...", ["Never changes", "Always shifts right", "Stops reacting", "Shifts to counteract a disturbance"], 3, 2, "equilibrium"),
-      calCheck("The oxidation state of oxygen in H2O is...", ["+1", "0", "-2", "+2"], 2, 2, "thermo")
+      calCheck("The first law of thermodynamics states that energy...", ["Can be created", "Can be destroyed", "Is conserved", "Always increases"], 2, 2, "thermo")
     ]),
     // stem_midterms
     calc3: Object.freeze([
@@ -5734,6 +5961,15 @@
     const overallBias = weightTotal > 0
       ? round(testedResults.reduce(function sumBias(sum, topic) { return sum + topic.bias * topic.weight; }, 0) / weightTotal, 6)
       : 0;
+    // Mean Absolute Error reports the typical size of a confidence error regardless of
+    // direction. Signed bias alone can cancel: a +50pt overestimate on one topic and a
+    // -50pt underestimate on another average to ~0 ("calibrated") while both errors are
+    // large. MAE exposes that, and the mixed-evidence flag marks it honestly.
+    const meanAbsoluteError = weightTotal > 0
+      ? round(testedResults.reduce(function sumAbs(sum, topic) { return sum + Math.abs(topic.bias) * topic.weight; }, 0) / weightTotal, 6)
+      : 0;
+    const mixedEvidence = meanAbsoluteError > CALIBRATION_BIAS_THRESHOLD && Math.abs(overallBias) <= CALIBRATION_BIAS_THRESHOLD;
+    const overallClassification = mixedEvidence ? "mixed" : calibrationClassificationForBias(overallBias);
     return {
       courseId: session.courseId,
       courseName: session.courseName,
@@ -5744,7 +5980,9 @@
       conceptDetail: normalized.conceptDetail,
       topicResults,
       overallBias,
-      overallClassification: calibrationClassificationForBias(overallBias),
+      meanAbsoluteError,
+      mixedEvidence,
+      overallClassification,
       overconfidentCount: testedResults.filter(function isOver(t) { return t.classification === "overconfident"; }).length,
       underconfidentCount: testedResults.filter(function isUnder(t) { return t.classification === "underconfident"; }).length,
       calibratedCount: testedResults.filter(function isCal(t) { return t.classification === "calibrated"; }).length,
@@ -6038,6 +6276,14 @@
     planShareFromHash,
     PLAN_SHARE_VERSION,
     MAX_PLAN_SHARE_LENGTH,
+    VALID_STRATEGIES,
+    isValidStrategy,
+    exportPlanFileJSON,
+    importPlanFileJSON,
+    PLAN_FILE_VERSION,
+    examMoveConflicts,
+    examSittingInterval,
+    hasLegalPreExamSlot,
     BOTTLENECK_TYPES,
     analyzeBottleneck,
     suggestRecovery,
