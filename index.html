@@ -53,6 +53,19 @@
       <h2 id="hero-title" class="hero-value" aria-live="polite">Building your plan.</h2>
     </section>
 
+    <section class="next-block-bar paper-card" aria-label="Next study block and quick actions">
+      <div class="next-block-readout">
+        <span class="next-block-label">Next study block</span>
+        <strong id="next-block-value" class="next-block-value">Building plan...</strong>
+      </div>
+      <div class="next-block-actions">
+        <button type="button" class="small-button" id="jump-to-next-block-top" hidden>Jump to block</button>
+        <button type="button" class="small-button" id="quick-edit-exams">Edit exams</button>
+        <button type="button" class="small-button" id="quick-edit-availability">Edit availability</button>
+        <button type="button" class="small-button" id="quick-stress-test">Stress-Test Comparator</button>
+      </div>
+    </section>
+
     <section class="control-sheet paper-card" aria-labelledby="controls-title">
       <div class="section-heading-row">
         <h2 id="controls-title">Planner controls</h2>
@@ -62,6 +75,7 @@
         <label class="field-control">
           <span>Student preset</span>
           <select id="preset-select"></select>
+          <span class="sample-date-badge" id="sample-date-badge"></span>
         </label>
         <label class="field-control">
           <span>Week start date</span>
@@ -124,13 +138,13 @@
     <section class="paper-card shock-panel" aria-labelledby="shock-title">
       <div class="section-heading-row">
         <h2 id="shock-title">What-If Exam Shock</h2>
-        <span class="canvas-hint">Preview only until you apply</span>
       </div>
       <div id="shock-toggles" class="shock-toggle-row" role="group" aria-label="Finals week stress tests">
         <button type="button" class="shock-toggle" data-shock="sick_day" aria-pressed="false" aria-label="Sick day: lose the next open study day">Sick day</button>
         <button type="button" class="shock-toggle" data-shock="exam_earlier" aria-pressed="false" aria-label="Exam moved 1 day earlier for the hardest upcoming course">Exam 1 day earlier</button>
         <button type="button" class="shock-toggle" data-shock="cut_cap" aria-pressed="false" aria-label="Cut the daily study cap by 60 minutes">Cut cap 60 min</button>
         <button type="button" class="shock-toggle" data-shock="protect_sleep" aria-pressed="false" aria-label="Protect more sleep by raising the sleep guard 1 hour, up to 10 hours">Protect more sleep</button>
+        <span class="canvas-hint inline-hint">Preview only until you apply</span>
       </div>
       <div id="shock-deltas" class="shock-deltas" aria-live="polite"><p class="shock-empty">Toggle a shock to see the exact before vs after impact on your plan. Nothing changes until you apply it.</p></div>
       <div class="action-row compact-actions">
@@ -155,12 +169,12 @@
     <section class="paper-card advisor-panel" aria-labelledby="advisor-title">
       <div class="section-heading-row">
         <h2 id="advisor-title">Bottleneck Advisor</h2>
-        <span class="canvas-hint">One-click recovery with live before/after proof</span>
       </div>
       <div id="advisor-diagnostic" class="advisor-diagnostic" aria-live="polite"></div>
       <div class="action-row compact-actions">
         <button type="button" class="primary-button" id="apply-recovery-button" disabled>Apply Suggested Recovery</button>
         <button type="button" id="undo-recovery-button" disabled>Undo Recovery</button>
+        <span class="canvas-hint inline-hint">One-click recovery with live before/after proof</span>
       </div>
       <p id="advisor-status" class="copy-status" role="status"></p>
     </section>
@@ -168,7 +182,6 @@
     <section class="paper-card checkin-panel" aria-labelledby="checkin-title">
       <div class="section-heading-row">
         <h2 id="checkin-title">Daily Check-In</h2>
-        <span class="canvas-hint">Missed a day? See the exact impact before you commit</span>
       </div>
       <div class="checkin-controls">
         <label class="field-control checkin-day-field">
@@ -178,6 +191,7 @@
         <button type="button" class="primary-button" id="simulate-missed-day-button">Preview Missed Day</button>
         <button type="button" class="primary-button" id="apply-missed-day-button" disabled>Apply Re-plan</button>
         <button type="button" id="undo-missed-day-button" disabled>Exact Undo</button>
+        <span class="canvas-hint inline-hint">Missed a day? See the exact impact before you commit</span>
       </div>
       <div id="checkin-deltas" class="checkin-deltas" aria-live="polite">
         <p class="checkin-empty">Pick a day and preview a missed day to see the exact before vs after impact on recall and mastery. Nothing changes until you press Apply Re-plan.</p>
@@ -188,17 +202,16 @@
     <section class="paper-card heatmap-panel" aria-labelledby="heatmap-title">
       <div class="section-heading-row">
         <h2 id="heatmap-title">Exam-Week Cognitive Load</h2>
-        <span class="canvas-hint">Daily hours, subject mix, sleep headroom, fatigue flags</span>
       </div>
       <div id="heatmap-container" class="heatmap-container" role="img" aria-label="Daily cognitive load heatmap for the exam week"></div>
       <div id="heatmap-legend" class="heatmap-legend" aria-hidden="true"></div>
+      <p class="canvas-hint inline-hint heatmap-hint">Daily hours, subject mix, sleep headroom, fatigue flags</p>
       <div id="daily-breakdown-table" class="daily-breakdown-table"></div>
     </section>
 
     <section class="paper-card calibration-panel" aria-labelledby="calibration-title">
       <div class="section-heading-row">
         <h2 id="calibration-title">Prove Your Readiness</h2>
-        <span class="canvas-hint">Quick-check your calibration, then recalibrate the plan</span>
       </div>
       <div class="calibration-controls">
         <label class="field-control calibration-course-field">
@@ -206,6 +219,7 @@
           <select id="calibration-course-select"></select>
         </label>
         <button type="button" class="primary-button" id="calibration-start-button">Start Quick-Check</button>
+        <span class="canvas-hint inline-hint">Quick-check your calibration, then recalibrate the plan</span>
       </div>
       <div id="calibration-body" class="calibration-body" aria-live="polite">
         <p class="calibration-empty">Pick an exam subject and start the quick-check to compare your confidence against verified recall. Nothing changes until you apply the calibration.</p>
@@ -227,32 +241,32 @@
         <section class="paper-card visual-card" aria-labelledby="timeline-title">
           <div class="section-heading-row">
             <h2 id="timeline-title">Finals timeline grid</h2>
-            <span class="canvas-hint">Select a day to inspect it</span>
           </div>
           <canvas id="timeline-canvas" class="wide-canvas" height="520" role="img" tabindex="0" aria-label="Day-by-day finals timeline with study blocks, exam markers, and load bars. Use left and right arrow keys to inspect days."></canvas>
           <div class="day-inspector-row">
             <div id="day-inspector" class="day-inspector" aria-live="polite">Choose a day column to inspect its study blocks.</div>
             <a href="#day-inspector" id="jump-to-next-block" class="jump-to-next-block" hidden>Jump to Next Block</a>
+            <span class="canvas-hint inline-hint">Select a day to inspect it</span>
           </div>
         </section>
 
         <section class="paper-card visual-card" aria-labelledby="curve-title">
           <div class="section-heading-row">
             <h2 id="curve-title">Predicted Exam-Day Recall: Spaced Plan vs Last-Minute Cram</h2>
-            <span class="canvas-hint" id="curve-hint">Solid: spaced plan. Dashed: cram baseline.</span>
           </div>
           <canvas id="curve-canvas" class="wide-canvas" height="360" role="img" tabindex="0" data-interactive-canvas aria-label="Predicted exam-day recall for the spaced plan and the cram baseline. Use left and right arrow keys, or move the pointer, to read exact values."></canvas>
           <p id="curve-readout" class="visually-hidden" aria-live="polite"></p>
           <div id="curve-legend" class="curve-legend" aria-hidden="true"></div>
+          <p class="canvas-hint inline-hint" id="curve-hint">Solid: spaced plan. Dashed: cram baseline.</p>
         </section>
 
         <section class="paper-card visual-card" aria-labelledby="pod-map-title">
           <div class="section-heading-row">
             <h2 id="pod-map-title">Study-pod overlap map</h2>
-            <span class="canvas-hint">Shared windows and peer teaching</span>
           </div>
           <canvas id="pod-canvas" class="wide-canvas" height="330" role="img" tabindex="0" data-interactive-canvas aria-label="Study-pod overlap timeline and directed peer-teaching assignments. Use left and right arrow keys, or move the pointer, to read each window and teaching session."></canvas>
           <p id="pod-readout" class="visually-hidden" aria-live="polite"></p>
+          <p class="canvas-hint inline-hint pod-map-hint">Shared windows and peer teaching</p>
           <div id="pod-match-list" class="pod-match-list"></div>
         </section>
 

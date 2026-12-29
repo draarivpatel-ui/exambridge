@@ -354,9 +354,85 @@ input[type="range"] {
 }
 
 /* P2: the preset select must be wide enough that "Four-person study pod" never clips
-   at 390px or 320px viewports. */
+   at 390px or 320px viewports. Use width:100% so the select always fills its grid
+   cell and the longest preset name is fully visible at every breakpoint. */
 #preset-select {
-  min-width: min(100%, 15rem);
+  width: 100%;
+  min-width: 0;
+}
+
+/* P1-8: sample date badge shown directly under the preset selector so the example
+   week is visible on the first screen without opening collapsed settings. */
+.sample-date-badge {
+  display: inline-block;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  margin-top: 0.15rem;
+}
+
+.sample-date-badge:empty {
+  display: none;
+}
+
+/* P1-8: first-screen next study block bar with quick-jump actions. */
+.next-block-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.85rem;
+  padding: 0.7rem 1.15rem 0.7rem 3rem;
+  margin-bottom: 1rem;
+  border-left: 5px solid var(--primary);
+}
+
+.next-block-bar > * {
+  position: relative;
+}
+
+.next-block-readout {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.next-block-label {
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.055em;
+  white-space: nowrap;
+}
+
+.next-block-value {
+  font-family: var(--mono);
+  font-size: 0.92rem;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.next-block-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+/* P1-8: helper hints sit beside the action or control they explain, never as a
+   tagline directly under a section heading. */
+.inline-hint {
+  flex-basis: auto;
+  align-self: center;
+}
+
+.heatmap-hint,
+.pod-map-hint {
+  margin: 0.25rem 0 0;
 }
 
 .range-control {
@@ -2341,6 +2417,13 @@ html[data-theme="dark"] button.shock-toggle.active {
 
   .advisor-delta-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .next-block-bar {
+    padding-left: 1.15rem;
+    padding-top: 0.55rem;
+    padding-bottom: 0.55rem;
+    margin-bottom: 0.65rem;
   }
 }
 

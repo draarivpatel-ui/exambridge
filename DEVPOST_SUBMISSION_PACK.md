@@ -12,7 +12,7 @@ ExamBridge - Finals Week Study Planner. Measured on the built-in four-person stu
 
 ## Elevator pitch
 
-ExamBridge is an original, offline-first finals-week planner with zero runtime and zero development dependencies. It combines three student-centered tools in one warm campus notebook interface: an exact-constraint study schedule optimizer, an FSRS-inspired forgetting and spaced-recall model, and a study-pod overlap and reciprocal peer-teaching planner. It is designed to keep working when campus Wi-Fi does not, and every headline number it shows can be recomputed by its test suite: 210 tests and 5054 assertions, all passing.
+ExamBridge is an original, offline-first finals-week planner with zero runtime and zero development dependencies. It combines three student-centered tools in one warm campus notebook interface: an exact-constraint study schedule optimizer, an FSRS-inspired forgetting and spaced-recall model, and a study-pod overlap and reciprocal peer-teaching planner. It is designed to keep working when campus Wi-Fi does not, and every headline number it shows can be recomputed by its test suite: 210 tests and 5063 assertions, all passing.
 
 ## Inspiration
 
@@ -49,7 +49,7 @@ Version highlights (full changelog in README.md):
 - Vanilla HTML, CSS, and JavaScript with zero runtime and zero development dependencies. The empty dependency objects in package.json are enforced by the check script. No frameworks, no remote fonts or scripts, no build step.
 - One deterministic engine module (src/exambridge_engine.js) shared by the browser app and the Node test suite through a UMD wrapper, so the exact same code runs in both.
 - Hand-written codecs everywhere: a strict UTF-8 and base64url codec for share links (canonical encoding only, no overlong UTF-8, no surrogates, prototype-key scan, length caps) and a fixed-Huffman DEFLATE plus CRC32 PNG encoder in the icon generator, with no image library.
-- The built-in Node test runner (node --test): 210 tests and 5054 assertions, with the exact assertion count printed at the end of every run.
+- The built-in Node test runner (node --test): 210 tests and 5063 assertions, with the exact assertion count printed at the end of every run.
 - A project hygiene check (scripts/check.mjs) that verifies JavaScript syntax, the empty dependency objects, offline asset paths, PNG structure (signature, chunk CRCs, inflated size), manifest and service-worker asset existence, absence of external scheme strings in runtime code, and absence of UTF-8 en or em dash bytes in any file.
 - Safe DOM only for SVG visualizations (createElementNS); a regression test enforces zero unsafe innerHTML in the calibration strip renderer.
 
@@ -63,7 +63,7 @@ Version highlights (full changelog in README.md):
 
 ## Accomplishments that we're proud of
 
-- 210 of 210 tests pass with EXACT_ASSERTION_COUNT=5054 and zero dependencies of any kind.
+- 210 of 210 tests pass with EXACT_ASSERTION_COUNT=5063 and zero dependencies of any kind.
 - The optimizer is cross-checked against a separately written brute-force enumeration on small instances.
 - On all six curated presets the spaced plan lifts weakest-topic recall past both the equal split of the same slots and the cram baseline, with the cram gap ranging from 2.1 to 5.9 points (full table in README.md). On the four-person study pod preset the spaced plan reaches 90.0% vs 83.3% while using 45 fewer minutes (2655 vs 2700) and ending by 20:45.
 - npm run check passes with zero errors (CHECK_PASSED).
@@ -90,7 +90,7 @@ Vanilla HTML, CSS, and JavaScript; the built-in Node test runner (node --test); 
 
 Every number below was measured directly in this repository:
 
-- npm test: 197 tests, 197 pass, 0 fail, and the suite prints EXACT_ASSERTION_COUNT=4933.
+- npm test: 210 tests, 210 pass, 0 fail, and the suite prints EXACT_ASSERTION_COUNT=5063.
 - npm run check: CHECK_PASSED with errors=0 (CHECK_SUMMARY files=18 jsChecked=7, counted with this pack present).
 - Service worker cache: exambridge-cache-v23 in sw.js, serving runtime assets stale-while-revalidate.
 - Concept checks: 72 built-in questions across 24 default preset courses, three per course.

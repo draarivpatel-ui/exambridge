@@ -49,6 +49,12 @@
     validationPanel: document.getElementById("validation-panel"),
     storageWarning: document.getElementById("storage-warning"),
     heroTitle: document.getElementById("hero-title"),
+    nextBlockValue: document.getElementById("next-block-value"),
+    jumpToNextBlockTop: document.getElementById("jump-to-next-block-top"),
+    quickEditExams: document.getElementById("quick-edit-exams"),
+    quickEditAvailability: document.getElementById("quick-edit-availability"),
+    quickStressTest: document.getElementById("quick-stress-test"),
+    sampleDateBadge: document.getElementById("sample-date-badge"),
     cramStrategyButton: document.getElementById("cram-strategy-button"),
     metricRecall: document.getElementById("metric-recall"),
     metricWorst: document.getElementById("metric-worst"),
@@ -455,6 +461,15 @@
   function syncControlValues() {
     const settings = state.workspace.settings;
     elements.presetSelect.value = state.presetId;
+    // P1-8: show the preset's sample week as a visible badge under the selector so the
+    // example date is clear on the first screen without opening collapsed settings.
+    if (elements.sampleDateBadge) {
+      const startIso = state.workspace.meta.startDate;
+      const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+      const monthIndex = Number(startIso.slice(5, 7)) - 1;
+      const year = startIso.slice(0, 4);
+      elements.sampleDateBadge.textContent = "Sample: " + monthNames[monthIndex] + " " + year;
+    }
     // Never rewrite the date while it is being typed; the blur handler shows the final value.
     if (document.activeElement !== elements.startDate) {
       elements.startDate.value = state.workspace.meta.startDate;
@@ -525,6 +540,7 @@
       draftInvalid = true;
       renderValidation(draftErrors.concat(validation.valid ? [] : validation.errors));
       renderHero();
+      renderNextBlockBar();
       renderMetrics();
       renderComparison();
       renderDayInspector();
@@ -560,6 +576,7 @@
     state.selectedDay = Math.max(0, Math.min(state.selectedDay, examHorizon()));
     syncControlValues();
     renderHero();
+    renderNextBlockBar();
     renderMetrics();
     renderComparison();
     drawTimeline();
@@ -632,6 +649,48 @@
     } else {
       elements.heroTitle.innerHTML = "Lowest estimated recall: " + highlight + " (" + pointGap + " pts) using " +
         spaced.totalMinutes + " vs " + equal.totalMinutes + " minutes.";
+    }
+  }
+
+  // P1-8: first-screen next study block readout. Shows the next unfinished block from the
+  // plan's current day (replanFromDay) with a dated label and a one-tap jump, plus direct
+  // quick-jump buttons to the exam editor, availability editor, and Stress-Test Comparator.
+  function renderNextBlockBar() {
+    if (!elements.nextBlockValue) {
+      return;
+    }
+    if (!activeResult) {
+      elements.nextBlockValue.textContent = "Fix workspace entries to build a plan.";
+      if (elements.jumpToNextBlockTop) {
+        elements.jumpToNextBlockTop.hidden = true;
+        elements.jumpToNextBlockTop.onclick = null;
+      }
+      return;
+    }
+    const progress = workspaceProgress();
+    const fromDay = progress.replanFromDay;
+    const nextBlock = activeResult.blocks.find(function nextUnfinished(block) {
+      return !block.history && !block.done && block.day >= fromDay;
+    });
+    if (!nextBlock) {
+      elements.nextBlockValue.textContent = "All blocks complete.";
+      if (elements.jumpToNextBlockTop) {
+        elements.jumpToNextBlockTop.hidden = true;
+        elements.jumpToNextBlockTop.onclick = null;
+      }
+      return;
+    }
+    elements.nextBlockValue.textContent = dayLabel(nextBlock.day) + " " + nextBlock.start + "-" + nextBlock.end +
+      " " + nextBlock.courseName + ": " + nextBlock.topicName;
+    if (elements.jumpToNextBlockTop) {
+      elements.jumpToNextBlockTop.hidden = false;
+      elements.jumpToNextBlockTop.textContent = "Jump to day " + nextBlock.day;
+      elements.jumpToNextBlockTop.onclick = function jumpToNextTop() {
+        state.selectedDay = nextBlock.day;
+        renderDayInspector();
+        drawTimeline();
+        elements.dayInspector.scrollIntoView({ behavior: "smooth", block: "start" });
+      };
     }
   }
 
@@ -1209,11 +1268,12 @@
       (dayButtons.length ? "<div class='action-row compact-actions progress-actions'>" + dayButtons.join("") + "</div>" : "") +
       progressControlsHtml();
 
-    // Show the Jump to Next Block link when a future unfinished block exists beyond the
+    // Show the Jump to Next Block link when a future unfinished block exists on or after the
     // currently inspected day, giving mobile users a one-tap path past the long timeline.
+    // P1-8: an unfinished block on the inspected day itself is NOT skipped.
     if (elements.jumpToNextBlock) {
       const nextBlock = activeResult.blocks.find(function nextUpcoming(block) {
-        return !block.history && !block.done && block.day > day;
+        return !block.history && !block.done && block.day >= day;
       });
       if (nextBlock) {
         elements.jumpToNextBlock.hidden = false;
@@ -1716,6 +1776,13 @@
     });
 
     if (podResult) {
+      // P2: on narrow phones, coincident Tuesday markers (e.g. 1/2 and 3/5) overlapped
+      // because labelY only had two vertical slots (±5px). Use five vertical slots when
+      // the canvas is narrow so coincident markers stagger cleanly instead of overlapping.
+      const isNarrowPod = width < 480;
+      const verticalSlots = isNarrowPod ? 5 : 2;
+      const verticalStep = isNarrowPod ? Math.max(9, Math.min(14, rowHeight * 0.32)) : 5;
+      const markerRadius = isNarrowPod ? 7.5 : 8.5;
       podResult.matches.forEach(function drawMatch(match, index) {
         const teacherY = rowY.get(match.teacherId);
         const learnerY = rowY.get(match.learnerId);
@@ -1739,10 +1806,13 @@
         });
         ctx.fillStyle = color;
         ctx.textAlign = "center";
-        const labelY = (teacherY + learnerY) / 2 + rowHeight / 2 + (index % 2 === 0 ? -5 : 5);
+        const centerY = (teacherY + learnerY) / 2 + rowHeight / 2;
+        const slotIndex = index % verticalSlots;
+        const slotOffset = (slotIndex - (verticalSlots - 1) / 2) * verticalStep;
+        const labelY = centerY + slotOffset;
         const labelX = x + 5 + laneOffset;
         ctx.beginPath();
-        ctx.arc(labelX, labelY, 8.5, 0, Math.PI * 2);
+        ctx.arc(labelX, labelY, markerRadius, 0, Math.PI * 2);
         ctx.fill();
         ctx.fillStyle = "#FFFFFF";
         ctx.font = "800 10px " + getComputedStyle(document.body).fontFamily;
@@ -4472,6 +4542,33 @@
       }
     });
     elements.dayInspector.addEventListener("click", handleProgressClick);
+    // P1-8: quick-jump buttons on the first-screen next-block bar.
+    if (elements.quickEditExams) {
+      elements.quickEditExams.addEventListener("click", function jumpToExams() {
+        const details = document.getElementById("course-details");
+        if (details) {
+          details.open = true;
+          details.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      });
+    }
+    if (elements.quickEditAvailability) {
+      elements.quickEditAvailability.addEventListener("click", function jumpToAvailability() {
+        const details = document.getElementById("availability-details");
+        if (details) {
+          details.open = true;
+          details.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      });
+    }
+    if (elements.quickStressTest) {
+      elements.quickStressTest.addEventListener("click", function jumpToStress() {
+        const panel = document.getElementById("stress-title");
+        if (panel) {
+          panel.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      });
+    }
     elements.copyInviteButton.addEventListener("click", copyInviteLink);
     elements.inviteBanner.addEventListener("click", handleInviteClick);
     window.addEventListener("hashchange", readInviteFromLocation);
