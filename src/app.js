@@ -11,7 +11,6 @@
 
   const STORAGE_KEY = "exambridge.workspace.v1";
   const DEFAULT_PRESET_ID = "study_pod_four";
-  const MIDDLE_DOT = "\u00B7";
   const strategyToKey = {
     spaced_optimal: "spaced",
     cram_last_minute: "cram",
@@ -22,7 +21,7 @@
     dark: ["#A8CDB4", "#E28A62", "#D8AD55", "#86A9D0", "#BC94B5", "#78B9AE", "#B7A0E5", "#E09386"]
   };
   const dayNames = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-  const CHECK_MARK = "\u2713";
+  const CHECK_MARK = "[x]";
   // Familiarity levels shown to students; each maps to a memory stability in days for the engine.
   // Exact imported stabilities are never rewritten unless the student picks a new level.
   const familiarityLevels = [
@@ -46,6 +45,8 @@
     themeToggle: document.getElementById("theme-toggle"),
     printButton: document.getElementById("print-button"),
     saveState: document.getElementById("save-state"),
+    exportSaveState: document.getElementById("export-save-state"),
+    offlineState: document.getElementById("offline-state"),
     validationPanel: document.getElementById("validation-panel"),
     storageWarning: document.getElementById("storage-warning"),
     heroTitle: document.getElementById("hero-title"),
@@ -344,17 +345,23 @@
     }
   }
 
+  function showSaveState(message) {
+    elements.saveState.textContent = message;
+    elements.exportSaveState.textContent = message.endsWith(".") ? message : message + ".";
+    elements.printButton.disabled = pendingUserEdit || draftInvalid || !activeResult;
+  }
+
   function persistState() {
     // Only a workspace that passed validation is ever written; an invalid draft stays in memory
     // so the last good plan survives a reload.
     const workspaceToSave = lastValidWorkspace || (engine.validateWorkspace(state.workspace).valid ? state.workspace : null);
     renderStorageWarning();
     if (draftInvalid || pendingUserEdit || podDraftErrorList().length > 0) {
-      elements.saveState.textContent = "Unsaved draft - fix errors to save";
+      showSaveState("Unsaved draft - fix errors to save");
       return;
     }
     if (storageLocked) {
-      elements.saveState.textContent = "Saved plan kept - edit or reset to replace";
+      showSaveState("Saved plan kept - edit or reset to replace");
       return;
     }
     try {
@@ -371,9 +378,9 @@
           theme: state.themeOverride ? state.theme : null
         }));
       }
-      elements.saveState.textContent = "Autosaved locally";
+      showSaveState("Autosaved locally");
     } catch (error) {
-      elements.saveState.textContent = "Local autosave unavailable";
+      showSaveState("Local autosave unavailable");
     }
   }
 
@@ -422,7 +429,7 @@
       renderCalibrationForm();
     }
     window.clearTimeout(refreshTimer);
-    elements.saveState.textContent = "Saving changes...";
+    showSaveState("Saving changes...");
     refreshTimer = window.setTimeout(function refreshAfterEdit() {
       recompute(false);
     }, 160);
@@ -460,8 +467,7 @@
   function syncControlValues() {
     const settings = state.workspace.settings;
     elements.presetSelect.value = state.presetId;
-    // P1-8: show the preset's sample week as a visible badge under the selector so the
-    // example date is clear on the first screen without opening collapsed settings.
+    // Keep the sample week visible alongside the preset.
     if (elements.sampleDateBadge) {
       const startIso = state.workspace.meta.startDate;
       const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -707,7 +713,7 @@
   }
 
   function inlineMetric(main, detail) {
-    return escapeHtml(main) + (detail ? "<span class='metric-inline'> " + MIDDLE_DOT + " " + escapeHtml(detail) + "</span>" : "");
+    return escapeHtml(main) + (detail ? "<span class='metric-inline'> / " + escapeHtml(detail) + "</span>" : "");
   }
 
   function sleepDetail(metrics) {
@@ -908,7 +914,7 @@
     if (ctx.measureText(label).width <= maxWidth) {
       return label;
     }
-    const ellipsis = "\u2026";
+    const ellipsis = "...";
     let cut = label.length;
     while (cut > 1 && ctx.measureText(label.slice(0, cut) + ellipsis).width > maxWidth) {
       cut -= 1;
@@ -1251,7 +1257,7 @@
       }
       items.push("<li class='inspector-block" + (block.done ? " is-done" : "") + "'>" +
         "<button type='button' class='small-button done-toggle' data-block-index='" + index + "' aria-pressed='" + (block.done ? "true" : "false") + "'>" +
-        (block.done ? CHECK_MARK + " Done" : "Mark done") + "</button> " +
+        (block.done ? "Done" : "Mark done") + "</button> " +
         "<span><span class='inspector-text'><strong>" + escapeHtml(block.start + "-" + block.end) + "</strong> " +
         escapeHtml(block.courseName) + ": " + escapeHtml(block.topicName) +
         " <span class='inspector-detail'>(" + block.minutes + " min, raw retrievability stays above 90% for about " + engine.round(block.stabilityAfter, 1) + " days)</span></span>" +
@@ -1790,7 +1796,7 @@
 
     if (podResult) {
       // P2: on narrow phones, coincident Tuesday markers (e.g. 1/2 and 3/5) overlapped
-      // because labelY only had two vertical slots (±5px). Use five vertical slots when
+      // because labelY only had two vertical slots (+/-5px). Use five vertical slots when
       // the canvas is narrow so coincident markers stagger cleanly instead of overlapping.
       const isNarrowPod = width < 480;
       const verticalSlots = isNarrowPod ? 5 : 2;
@@ -2404,8 +2410,7 @@
   function shockDeltaRowHtml(label, beforeText, afterText, changeText) {
     return "<div class='shock-delta-row'><span class='shock-delta-label'>" + escapeHtml(label) + "</span>" +
       "<span class='shock-delta-values'><span>" + escapeHtml(beforeText) + "</span>" +
-      "<span class='shock-delta-arrow' aria-hidden='true'>\u2192</span>" +
-      "<span class='visually-hidden'>to</span>" +
+      "<span class='shock-delta-arrow'>to</span>" +
       "<span>" + escapeHtml(afterText) + "</span></span>" +
       "<span class='shock-delta-change'>" + escapeHtml(changeText) + "</span></div>";
   }
@@ -2780,7 +2785,7 @@
   function advisorDeltaCell(label, beforeText, afterText, deltaHtml) {
     return "<div class='advisor-delta-cell'>" +
       "<span class='advisor-delta-label'>" + escapeHtml(label) + "</span>" +
-      "<span class='advisor-delta-values'>" + escapeHtml(beforeText) + " \u2192 " + escapeHtml(afterText) + "</span>" +
+      "<span class='advisor-delta-values'>" + escapeHtml(beforeText) + " to " + escapeHtml(afterText) + "</span>" +
       deltaHtml +
       "</div>";
   }
@@ -2928,8 +2933,7 @@
   function checkinDeltaRowHtml(label, beforeText, afterText, changeText) {
     return "<div class='checkin-delta-row'><span class='checkin-delta-label'>" + escapeHtml(label) + "</span>" +
       "<span class='checkin-delta-values'><span>" + escapeHtml(beforeText) + "</span>" +
-      "<span class='checkin-delta-arrow' aria-hidden='true'>\u2192</span>" +
-      "<span class='visually-hidden'>to</span>" +
+      "<span class='checkin-delta-arrow'>to</span>" +
       "<span>" + escapeHtml(afterText) + "</span></span>" +
       "<span class='checkin-delta-change'>" + escapeHtml(changeText) + "</span></div>";
   }
@@ -3435,8 +3439,7 @@
   function calibrationDeltaRowHtml(label, beforeText, afterText, changeText, changeClass) {
     return "<div class='calibration-delta-row'><span class='calibration-delta-label'>" + escapeHtml(label) + "</span>" +
       "<span class='calibration-delta-values'><span>" + escapeHtml(beforeText) + "</span>" +
-      "<span class='calibration-delta-arrow' aria-hidden='true'>\u2192</span>" +
-      "<span class='visually-hidden'>to</span>" +
+      "<span class='calibration-delta-arrow'>to</span>" +
       "<span>" + escapeHtml(afterText) + "</span></span>" +
       "<span class='calibration-delta-change " + (changeClass || "") + "'>" + escapeHtml(changeText) + "</span></div>";
   }
@@ -3869,7 +3872,7 @@
     // Per-topic calibration results. Untested topics render a distinct "Untested" state with
     // -- for verified recall and bias, never a coerced null * 100 = 0%.
     const topicRows = scored.topicResults.map(function topicResultRow(result) {
-      const stabilityText = "stability " + engine.round(result.currentStability, 2) + "d \u2192 " + engine.round(result.adjustedStability, 2) + "d";
+      const stabilityText = "stability " + engine.round(result.currentStability, 2) + "d to " + engine.round(result.adjustedStability, 2) + "d";
       if (result.tested === false) {
         return "<div class='calibration-topic-result calibration-topic-untested'>" +
           "<span class='calibration-topic-result-name'>" + escapeHtml(result.topicName) + " <span class='calibration-classification-badge untested'>Untested</span></span>" +
@@ -4327,6 +4330,14 @@
 
   function attachEvents() {
     elements.presetSelect.addEventListener("change", function onPreset() {
+      // A preset replaces both the working plan and its local autosave.
+      const hasChanges = storageLocked || pendingUserEdit || draftInvalid || stressTest ||
+        engine.canonicalJSONStringify(state.workspace) !== engine.canonicalJSONStringify(engine.normalizeWorkspace(defaultWorkspace()));
+      if (hasChanges && !window.confirm("Replace your current plan and local autosave with this preset? Cancel to keep your work.")) {
+        elements.presetSelect.value = state.presetId;
+        return;
+      }
+      window.clearTimeout(refreshTimer);
       state.presetId = elements.presetSelect.value;
       state.workspace = defaultWorkspace();
       stressTest = null;
@@ -4956,6 +4967,12 @@
       renderPodEditor();
       recompute(false);
     });
+    document.getElementById("quick-export").addEventListener("click", function jumpToExport() {
+      // Leave a pending plan or pod invite in the URL intact.
+      const title = document.getElementById("export-title");
+      title.focus({ preventScroll: true });
+      title.scrollIntoView({ block: "start" });
+    });
     elements.printButton.addEventListener("click", function onPrint() {
       renderPrintBrief();
       window.print();
@@ -4983,11 +5000,16 @@
 
   if ("serviceWorker" in navigator && window.location.protocol !== "file:") {
     window.addEventListener("load", function registerServiceWorker() {
-      navigator.serviceWorker.register("./sw.js", { scope: "./" }).catch(function showOfflineNotice() {
-        // file: boots never reach this handler; only http(s) registration failures surface here.
-        if (elements.saveState) {
-          elements.saveState.textContent = "Offline mode unavailable";
+      navigator.serviceWorker.register("./sw.js", { scope: "./" }).then(function watchWorker(registration) {
+        // An installed worker may still be waiting to take control of this page.
+        function showOfflineState() {
+          const controller = navigator.serviceWorker.controller;
+          elements.offlineState.textContent = controller && controller === registration.active ? "Ready offline." : "";
         }
+        navigator.serviceWorker.addEventListener("controllerchange", showOfflineState);
+        showOfflineState();
+      }).catch(function showOfflineNotice() {
+        elements.offlineState.textContent = "Offline mode unavailable.";
       });
     });
   }

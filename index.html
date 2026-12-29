@@ -42,6 +42,7 @@
       </div>
     </div>
     <div class="header-actions">
+      <button type="button" class="quiet-button" id="quick-export" aria-controls="export-title">Export &amp; Share</button>
       <button type="button" class="quiet-button" id="theme-toggle" aria-pressed="false">Evening mode</button>
     </div>
   </header>
@@ -72,17 +73,17 @@
         <span class="save-state" id="save-state">Autosaved locally</span>
       </div>
       <div class="control-grid">
-        <label class="field-control">
+        <label class="field-control preset-field">
           <span>Student preset</span>
           <select id="preset-select"></select>
           <span class="sample-date-badge" id="sample-date-badge"></span>
         </label>
-        <label class="field-control">
+        <label class="field-control date-field">
           <span>Week start date</span>
           <input type="date" id="start-date" min="2001-01-01" required>
         </label>
         <fieldset class="strategy-picker">
-          <legend>Strategy · weakest topic forecast · study time</legend>
+          <legend>Strategy / weakest topic forecast / study time</legend>
           <button type="button" data-strategy="spaced_optimal" class="strategy-button active">Spaced plan</button>
           <button type="button" data-strategy="cram_last_minute" class="strategy-button" id="cram-strategy-button">Last-minute cram</button>
           <button type="button" data-strategy="equal_time" class="strategy-button">Equal split</button>
@@ -293,7 +294,14 @@
         </section>
 
         <section class="paper-card export-card" aria-labelledby="export-title">
-          <h2 id="export-title">Export &amp; Share</h2>
+          <div class="section-heading-row">
+            <h2 id="export-title" tabindex="-1">Export &amp; Share</h2>
+            <span class="save-state" role="status"><span id="export-save-state"></span> <span id="offline-state"></span></span>
+          </div>
+          <div class="action-row">
+            <button type="button" class="primary-button" id="print-button" aria-describedby="print-hint">Print brief</button>
+            <span class="canvas-hint" id="print-hint">The default plan fits one page on Letter or A4.</span>
+          </div>
           <div class="action-row">
             <button type="button" id="download-ics-button">Calendar file</button>
             <label class="utc-toggle" for="utc-times-toggle"><input type="checkbox" id="utc-times-toggle"> UTC times</label>
@@ -302,7 +310,6 @@
             <button type="button" id="copy-markdown-button">Copy brief</button>
             <button type="button" id="copy-share-link-button">Copy share link</button>
             <span class="share-privacy-warning">Share links carry your full plan, roster, and schedule inside the URL fragment. Anyone with the link can decode it. Share only inside a trusted pod.</span>
-            <button type="button" id="print-button">Print brief</button>
             <button type="button" id="export-json-button">Export JSON</button>
             <button type="button" class="danger-button" id="reset-button">Reset planner</button>
           </div>

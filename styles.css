@@ -353,16 +353,7 @@ input[type="range"] {
   accent-color: var(--accent);
 }
 
-/* P2: the preset select must be wide enough that "Four-person study pod" never clips
-   at 390px or 320px viewports. Use width:100% so the select always fills its grid
-   cell and the longest preset name is fully visible at every breakpoint. */
-#preset-select {
-  width: 100%;
-  min-width: 0;
-}
-
-/* P1-8: sample date badge shown directly under the preset selector so the example
-   week is visible on the first screen without opening collapsed settings. */
+/* Keep the sample month visible alongside the preset on phones. */
 .sample-date-badge {
   display: inline-block;
   color: var(--muted);
@@ -595,6 +586,11 @@ html[data-theme="dark"] button.strategy-button.active {
 
 .export-card > * {
   position: relative;
+}
+
+#print-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
 }
 
 .export-card .action-row {
@@ -2443,15 +2439,41 @@ html[data-theme="dark"] button.shock-toggle.active {
   }
 }
 
-/* Two columns of controls on phone widths keep the 44px targets from pushing the
-   first metric card below the fold. */
+/* Keep the long preset names readable without shrinking phone touch targets. */
 @media (max-width: 560px) {
   .control-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
+  .preset-field,
+  .date-field,
   .strategy-picker {
     grid-column: 1 / -1;
+  }
+
+  .preset-field {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: baseline;
+  }
+
+  .preset-field select {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  .date-field {
+    flex-direction: row;
+    align-items: center;
+  }
+
+  .date-field > span {
+    flex: 0 0 45%;
+  }
+
+  .header-actions button {
+    font-size: 0.85rem;
+    padding-inline: 0.65rem;
   }
 }
 

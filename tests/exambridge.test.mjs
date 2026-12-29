@@ -265,7 +265,7 @@ function bootApp(initialStorage, options) {
       }
       windowListeners[type].push(handler);
     },
-    confirm() { return true; },
+    confirm: options && options.confirm || (() => true),
     setTimeout(callback) { timers.set(nextTimer, callback); nextTimer += 1; return nextTimer - 1; },
     clearTimeout(id) { timers.delete(id); }
   };
@@ -274,7 +274,13 @@ function bootApp(initialStorage, options) {
   }
   const localStorageObject = {
     getItem(key) { return store.has(key) ? store.get(key) : null; },
-    setItem(key, value) { writes.push(["set", key]); store.set(key, String(value)); },
+    setItem(key, value) {
+      if (options && options.storageFull) {
+        throw new Error("No space left");
+      }
+      writes.push(["set", key]);
+      store.set(key, String(value));
+    },
     removeItem(key) { writes.push(["remove", key]); store.delete(key); }
   };
   vm.runInNewContext(readFileSync(path.join(projectRoot, "src", "app.js"), "utf8"), {
@@ -926,7 +932,7 @@ test("Sol review: full-width CSV formula prefixes and Markdown brackets are neut
 test("Sol review: service worker only deletes its own older caches", async function () {
   const swCode = readFileSync(path.join(projectRoot, "sw.js"), "utf8");
   const currentName = /CACHE_PREFIX\s*=\s*"([^"]+)"/.exec(swCode)[1] + /CACHE_NAME\s*=\s*CACHE_PREFIX\s*\+\s*"([^"]+)"/.exec(swCode)[1];
-  equal(currentName, "exambridge-cache-v24", "core asset changes ship in a bumped service-worker cache");
+  equal(currentName, "exambridge-cache-v25", "core asset changes ship in a bumped service-worker cache");
   const listeners = {};
   const deleted = [];
   const fakeCaches = {
@@ -1966,18 +1972,39 @@ test("Audit regression: app.js registers the scoped service worker and fails sof
   ok(/navigator\.serviceWorker\.register\("\.\/sw\.js",\s*\{\s*scope:\s*"\.\/"\s*\}\)/.test(appCode), "app.js registers ./sw.js with scope ./");
   ok(/window\.location\.protocol !== "file:"/.test(appCode), "file: boots keep the graceful no-service-worker fallback");
   ok(appCode.includes("Offline mode unavailable"), "http(s) registration failures can surface an offline notice");
-  ok(/if \(elements\.saveState\)/.test(appCode), "the offline notice is guarded on the save-state element existing");
-
   const calls = [];
+  const worker = {};
+  let change;
+  const serviceWorker = {
+    controller: null,
+    register(scriptURL, options) {
+      calls.push([scriptURL, options]);
+      return Promise.resolve({ active: worker });
+    },
+    addEventListener(type, handler) {
+      if (type === "controllerchange") {
+        change = handler;
+      }
+    }
+  };
   const app = bootApp(null, {
     location: { protocol: "https:", href: "hosted/index.html" },
-    navigator: { serviceWorker: { register(scriptURL, options) { calls.push([scriptURL, options]); return Promise.resolve(); } } }
+    navigator: { serviceWorker }
   });
   app.fireWindowEvent("load");
   equal(calls.length, 1, "the load event makes exactly one registration attempt");
   equal(calls[0][0], "./sw.js", "the registered script URL is ./sw.js");
   equal(calls[0][1] && calls[0][1].scope, "./", "the registration scope is ./");
   equal(app.element("save-state").textContent, "Autosaved locally", "a successful registration leaves the save state alone");
+
+  await Promise.resolve();
+  equal(app.element("offline-state").textContent, "", "registration alone does not promise offline use");
+  serviceWorker.controller = worker;
+  change();
+  equal(app.element("offline-state").textContent, "Ready offline.", "the scoped worker controls the planner");
+  serviceWorker.controller = {};
+  change();
+  equal(app.element("offline-state").textContent, "", "another controller cannot imply offline readiness");
 
   const failing = bootApp(null, {
     location: { protocol: "https:", href: "hosted/index.html" },
@@ -1986,13 +2013,17 @@ test("Audit regression: app.js registers the scoped service worker and fails sof
   failing.fireWindowEvent("load");
   await Promise.resolve();
   await Promise.resolve();
-  equal(failing.element("save-state").textContent, "Offline mode unavailable", "an http(s) registration failure surfaces the offline notice");
+  equal(failing.element("offline-state").textContent, "Offline mode unavailable.", "registration failure surfaces beside the export controls");
+  equal(failing.element("save-state").textContent, "Autosaved locally", "worker failure does not misreport storage");
+  failing.click("equal_time");
+  equal(failing.element("offline-state").textContent, "Offline mode unavailable.", "saving an edit cannot hide worker failure");
 
   const fileCalls = [];
   const fileApp = bootApp(null, {
     navigator: { serviceWorker: { register() { fileCalls.push(1); return Promise.resolve(); } } }
   });
   fileApp.fireWindowEvent("load");
+  equal(fileApp.element("offline-state").textContent, "", "file pages make no worker claim");
   equal(fileCalls.length, 0, "file: boots never attempt service worker registration");
   equal(fileApp.element("save-state").textContent, "Autosaved locally", "file: boots show no offline error");
 });
@@ -3488,9 +3519,9 @@ test("v15 regression: the check-in and heatmap HTML elements exist and are wired
   ok(/<button type="button" id="undo-missed-day-button"/.test(html), "undo is a real button");
 });
 
-test("the service worker cache is bumped to v24", function () {
+test("the service worker cache is bumped to v25", function () {
   const sw = readFileSync(path.join(projectRoot, "sw.js"), "utf8");
-  ok(/CACHE_PREFIX \+ "v24"/.test(sw), "sw.js cache name is exambridge-cache-v24");
+  ok(/CACHE_PREFIX \+ "v25"/.test(sw), "sw.js cache name is exambridge-cache-v25");
   ok(!/"v22"/.test(sw), "sw.js no longer references v22");
 });
 
@@ -5719,6 +5750,93 @@ test("printing in evening mode keeps the paper light and every scheduled time ra
   const print = readFileSync(path.join(projectRoot, "styles.css"), "utf8").split("@media print")[1].split("@media")[0];
   ok(/html\[data-theme="dark"\]\s*\{[^}]*color-scheme:\s*light/.test(print), "the dark root does not paint black paper margins");
   ok(/\.print-time\s*\{[^}]*white-space:\s*nowrap/.test(print), "time ranges do not split at the hyphen");
+});
+
+test("phone preset names get the full row while the other controls keep two columns", function () {
+  const html = readFileSync(path.join(projectRoot, "index.html"), "utf8");
+  const css = readFileSync(path.join(projectRoot, "styles.css"), "utf8");
+  const phone = css.slice(css.lastIndexOf("@media (max-width: 560px)")).split("@media (max-width: 620px)")[0];
+  ok(/class="field-control preset-field">[^]*?<select id="preset-select">/.test(html), "preset field wraps the select");
+  ok(/\.preset-field,\s*\.date-field,\s*\.strategy-picker\s*\{[^}]*grid-column:\s*1 \/ -1/.test(phone), "the preset, date and strategies each span both tracks");
+  ok(/\.preset-field select\s*\{[^}]*grid-column:\s*1 \/ -1/.test(phone), "the sample date does not take width from the select");
+});
+
+test("preset switches protect edited plans, drafts and unreadable saves without blocking sample browsing", function () {
+  let prompts = 0;
+  let accept = false;
+  const options = { confirm() { prompts += 1; return accept; } };
+  function select(app, id) {
+    const picker = app.element("preset-select");
+    picker.value = id;
+    picker.listeners.change();
+    return picker.value;
+  }
+  const app = bootApp(null, options);
+  equal(select(app, "student_athlete"), "student_athlete", "a fresh sample can be switched immediately");
+  equal(prompts, 0, "browsing unedited samples is uninterrupted");
+  app.click("day-inspector", { blockIndex: "0" });
+  const edited = app.saved();
+  const reopened = bootApp(edited, options);
+  equal(select(reopened, "study_pod_four"), "student_athlete", "cancel restores the picker after reload");
+  equal(reopened.saved(), edited, "cancel preserves completed work");
+  const draft = bootApp(null, options);
+  draft.editPodWindows(0, "Tue 16:");
+  equal(select(draft, "student_athlete"), "study_pod_four", "a pending edit has protection before debounce");
+  draft.flushTimers();
+  equal(select(draft, "student_athlete"), "study_pod_four", "an invalid draft stays intact");
+  const locked = bootApp("{", options);
+  select(locked, "student_athlete");
+  equal(locked.saved(), "{", "cancel never overwrites a protected save with the sample");
+  accept = true;
+  equal(select(reopened, "study_pod_four"), "study_pod_four", "confirmation loads the chosen sample");
+  equal(JSON.parse(reopened.saved()).presetId, "study_pod_four", "confirmation updates the stored preset");
+  equal(prompts, 5, "each destructive switch asks once");
+});
+
+test("the header reaches Export and Share without replacing an incoming plan URL", function () {
+  const html = readFileSync(path.join(projectRoot, "index.html"), "utf8");
+  ok(/id="quick-export" aria-controls="export-title"/.test(html), "header shortcut identifies its target");
+  ok(/id="export-title" tabindex="-1"/.test(html), "the heading can receive keyboard focus");
+  ok(/id="print-button" aria-describedby="print-hint"/.test(html), "print guidance describes its button");
+  ok(html.includes('id="print-hint">The default plan fits one page on Letter or A4.'), "page count is scoped to the default plan");
+  const app = bootApp(null, { location: { hash: "#plan=invalid" } });
+  const title = app.element("export-title");
+  const events = [];
+  title.focus = () => events.push("focus");
+  title.scrollIntoView = () => events.push("scroll");
+  const before = app.replaced.length;
+  app.click("quick-export");
+  deepEqual(events, ["focus", "scroll"], "focus and scroll both move to the export heading");
+  equal(app.replaced.length, before, "the shortcut leaves the URL alone");
+});
+
+test("export reflects pending, invalid, saved, protected and failed writes", function () {
+  const app = bootApp(null);
+  app.editPodWindows(0, "1 16:15-18:");
+  equal(app.element("export-save-state").textContent, "Saving changes...", "no saved claim during debounce");
+  equal(app.element("print-button").disabled, true, "do not offer a stale print during recompute");
+  app.flushTimers();
+  equal(app.element("export-save-state").textContent, "Unsaved draft - fix errors to save.", "the invalid draft is visible at export");
+  equal(app.element("print-button").disabled, true, "an invalid plan cannot print a blank brief");
+  app.editPodWindows(0, "1 16:15-18:00");
+  app.flushTimers();
+  equal(app.element("export-save-state").textContent, "Autosaved locally.", "correcting the draft restores the saved label");
+  equal(app.element("print-button").disabled, false, "the corrected plan can print");
+  const full = bootApp(null, { storageFull: true });
+  equal(full.element("export-save-state").textContent, "Local autosave unavailable.", "failed writes are visible");
+  equal(full.element("print-button").disabled, false, "a valid plan can still be printed without storage");
+  ok(bootApp("{").element("export-save-state").textContent.startsWith("Saved plan kept"), "a fallback sample is not reported as saved");
+});
+
+test("built-in planner text uses ASCII in the controls, metrics, deltas and brief", function () {
+  for (const name of ["index.html", "src/app.js"]) {
+    const source = readFileSync(path.join(projectRoot, name), "utf8");
+    ok(!/[^\x00-\x7f]|\\u(?:00b7|2192|2713|2026)/i.test(source), name + " has no non-ASCII UI punctuation");
+  }
+  const app = bootApp(null);
+  app.click("day-inspector", { blockIndex: "0" });
+  ok(app.element("print-brief").innerHTML.includes("[x] "), "the brief still marks finished blocks");
+  ok(app.element("day-inspector").innerHTML.includes(">Done</button>"), "finished blocks keep a text label");
 });
 
 after(function printAssertionCount() {
