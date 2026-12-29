@@ -14,7 +14,13 @@ ExamBridge is an original, offline-first finals-week planner built for Cosmo Hac
 
 The project has zero runtime dependencies, zero development dependencies, and no network-required assets. It is designed to keep working when campus Wi-Fi does not.
 
-## Latest in v23
+## Strategy and print updates in v24
+
+The three strategy buttons show the estimated recall of the weakest topic and the total study minutes for each plan. Switching plans updates the comparison, next study block and jump destination together. A strategy with no available blocks shows no forecast in the picker.
+
+The study brief uses a light print palette in both screen themes, half-inch side margins and unbroken time ranges. The service worker uses `exambridge-cache-v24`.
+
+## Changes in v23
 
 v23 fixed every P0, P1, and P2 defect from Astra High's independent adversarial judge audit: share links and plan files now carry the active strategy so a recipient sees the identical schedule; both exam-move paths share one strict interval-collision guard that covers finished blocks in any course, all other exams, and overnight sittings; previews are cleanly separated from committed plans in every export; reset restores the original strategy and dates; quiz calibration reports Mean Absolute Error alongside signed bias and flags canceling errors as mixed evidence; self-rated and verified recall are distinguished everywhere; the pod matcher never invents ratings for unrated subjects; and `__proto__`/`toString` topic IDs score cleanly through null-prototype maps.
 
@@ -25,7 +31,7 @@ Ten releases since v12, each shipped with regression tests and a service-worker 
 ## Why ExamBridge stands out
 
 - Provably optimal on small instances. For workspaces with at most four topics and six candidate slots the optimizer exhaustively enumerates every assignment, and the test suite cross-checks it against a separately written brute-force enumeration that shares the same validity and scoring functions. On those instances the plan is the verified best under the shared objective, not a heuristic guess.
-- A heavy proof burden with zero dependencies. 210 tests and 5063 assertions run on the built-in Node test runner with zero runtime and zero development dependencies. Every export is verified byte by byte: RFC 4180 CSV with formula-injection neutralization, RFC 5545 calendar with byte-aware folding and DST-safe UTC, and escaping-safe Markdown.
+- A heavy proof burden with zero dependencies. The regression suite runs on the built-in Node test runner with zero runtime and zero development dependencies. Every export is verified byte by byte: RFC 4180 CSV with formula-injection neutralization, RFC 5545 calendar with byte-aware folding and DST-safe UTC, and escaping-safe Markdown.
 - Spaced beats cram on the measured presets. Across all six curated presets the spaced plan lifts weakest-topic recall past both an equal split of the same slots and a last-minute cram baseline, with the cram gap ranging from 2.1 to 5.9 points (see the preset table below). The cram baseline uses each preset's own `cramWindowHours` (26 to 32 hours), so the comparison measures spacing against a realistic last-minute window, not an arbitrary time budget. These are measured results on the six curated presets, not a guarantee for every workspace.
 - Offline first by construction. No network-required assets, no remote fonts or scripts, a stale-while-revalidate service worker, and local-only autosave.
 
@@ -46,7 +52,7 @@ npm run check
 npm test
 ```
 
-The check script verifies JavaScript syntax, the empty dependency objects, offline asset paths, PNG signatures, absence of external scheme strings in runtime code (documentation files may reference project URLs), and absence of UTF-8 en or em dash bytes. The test suite uses the built-in Node test runner: 210 tests and 5063 assertions, all passing, and it prints its exact assertion count.
+The check script verifies JavaScript syntax, the empty dependency objects, offline asset paths, PNG signatures, absence of external scheme strings in runtime code (documentation files may reference project URLs), and absence of UTF-8 en or em dash bytes. Run `npm test` for the test totals and the exact assertion count.
 
 Useful regeneration command:
 

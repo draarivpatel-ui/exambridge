@@ -225,7 +225,7 @@ function bootApp(initialStorage, options) {
       querySelectorAll() { return []; },
       querySelector() { return null; },
       closest() { return null; },
-      appendChild() {}, remove() {}, focus() {}, select() {}, click() {}
+      appendChild() {}, remove() {}, focus() {}, select() {}, click() {}, scrollIntoView() {}
     };
   }
   const elements = new Map();
@@ -238,7 +238,16 @@ function bootApp(initialStorage, options) {
       }
       return elements.get(id);
     },
-    querySelectorAll() { return []; },
+    querySelectorAll(selector) {
+      if (selector !== ".strategy-button") {
+        return [];
+      }
+      return ["spaced_optimal", "cram_last_minute", "equal_time"].map(function makeChoice(strategy) {
+        const button = documentObject.getElementById(strategy === "cram_last_minute" ? "cram-strategy-button" : strategy);
+        button.dataset.strategy = strategy;
+        return button;
+      });
+    },
     querySelector(selector) { return documentObject.getElementById(selector); },
     createElement: makeElement,
     createElementNS(ns, tag) { return makeElement(tag); },
@@ -917,7 +926,7 @@ test("Sol review: full-width CSV formula prefixes and Markdown brackets are neut
 test("Sol review: service worker only deletes its own older caches", async function () {
   const swCode = readFileSync(path.join(projectRoot, "sw.js"), "utf8");
   const currentName = /CACHE_PREFIX\s*=\s*"([^"]+)"/.exec(swCode)[1] + /CACHE_NAME\s*=\s*CACHE_PREFIX\s*\+\s*"([^"]+)"/.exec(swCode)[1];
-  equal(currentName, "exambridge-cache-v23", "core asset changes ship in a bumped service-worker cache");
+  equal(currentName, "exambridge-cache-v24", "core asset changes ship in a bumped service-worker cache");
   const listeners = {};
   const deleted = [];
   const fakeCaches = {
@@ -3479,9 +3488,9 @@ test("v15 regression: the check-in and heatmap HTML elements exist and are wired
   ok(/<button type="button" id="undo-missed-day-button"/.test(html), "undo is a real button");
 });
 
-test("v22 regression: the service worker cache is bumped to v23", function () {
+test("the service worker cache is bumped to v24", function () {
   const sw = readFileSync(path.join(projectRoot, "sw.js"), "utf8");
-  ok(/CACHE_PREFIX \+ "v23"/.test(sw), "sw.js cache name is exambridge-cache-v23");
+  ok(/CACHE_PREFIX \+ "v24"/.test(sw), "sw.js cache name is exambridge-cache-v24");
   ok(!/"v22"/.test(sw), "sw.js no longer references v22");
 });
 
@@ -4429,7 +4438,7 @@ test("v18 fix 5: print brief CSS targets one page on Letter and A4", function ()
     // Compact font sizes to fit one page.
     ok(/font-size:\s*7\.8pt/.test(body), "print body font is compact 7.8pt");
     ok(/font-size:\s*6\.8pt/.test(body), "print table font is compact 6.8pt");
-    ok(/margin:\s*0\.35in/.test(body), "page margin is compact 0.35in");
+    ok(/margin:\s*0\.35in 0\.5in/.test(body), "half-inch side margins leave room for the printer");
   }
 });
 
@@ -5625,13 +5634,13 @@ test("v23 P1-4: reset restores the original strategy along with the baseline wor
   app.click("stress-compare-button");
   app.click("stress-results", { stress: "flu_outage" });
   // Switch to Cram after applying the flu.
-  const cramButton = app.element("cram-strategy-button");
-  // Simulate a strategy switch by directly manipulating state through the strategy buttons.
-  // The bootApp harness exposes click on elements; strategy buttons use data-strategy.
-  // We verify through the engine-level behavior: the stored stressTest carries a strategy.
+  app.click("cram-strategy-button");
   const saved = JSON.parse(app.saved());
   ok(saved.stressTest, "the stress test is persisted");
-  ok(saved.stressTest.strategy === "spaced_optimal" || saved.stressTest.strategy === null, "the baseline strategy is captured");
+  equal(saved.stressTest.strategy, "spaced_optimal", "the baseline strategy is captured");
+  equal(saved.strategy, "cram_last_minute", "the current strategy changed");
+  app.click("stress-reset-button");
+  equal(JSON.parse(app.saved()).strategy, "spaced_optimal", "reset restores the baseline strategy");
 });
 
 test("v23 P2: final-day post-exam windows are not treated as schedulable study days", function () {
@@ -5652,6 +5661,64 @@ test("v23 P2: final-day post-exam windows are not treated as schedulable study d
   const sick = engine.applyShocks(normalized, ["sick_day"]);
   equal(sick.applied[0].ok, false, "the sick day cannot target a post-exam window");
   ok(/no open study day/i.test(sick.applied[0].error), "the sick-day error explains why: " + sick.applied[0].error);
+});
+
+test("strategy switches keep the forecast, next block and jump target in sync without a reload", function () {
+  const app = bootApp(null);
+  const workspace = JSON.parse(app.saved()).workspace;
+  for (const strategy of ["cram_last_minute", "equal_time", "spaced_optimal"]) {
+    const id = strategy === "cram_last_minute" ? "cram-strategy-button" : strategy;
+    const plan = engine.scheduleWorkspace(workspace, strategy);
+    const first = plan.blocks[0];
+    const recall = plan.metrics.worstTopicRecallPercent.toFixed(1) + "%";
+    const choice = app.element(id);
+    ok(choice.innerHTML.includes(recall), strategy + " shows forecast before selection");
+    ok(choice.innerHTML.includes(plan.metrics.totalMinutes + " min"), strategy + " shows actual study time");
+    app.click(id);
+    equal(choice.getAttribute("aria-pressed"), "true", "selected strategy is announced");
+    const name = engine.strategyLabel(strategy, workspace.settings);
+    ok(app.element("hero-title").innerHTML.startsWith("<strong>" + name + " " + recall + " vs "), "headline leads with " + name);
+    equal(app.element("metric-worst").textContent, recall, "metric agrees with the active forecast");
+    const block = first.start + "-" + first.end + " " + first.courseName + ": " + first.topicName;
+    ok(app.element("next-block-value").textContent.endsWith(block), strategy + " shows the scheduled first block");
+    const jump = app.element("jump-to-next-block-top");
+    equal(jump.textContent, "Jump to day " + first.day, strategy + " shows the right day");
+    jump.onclick();
+    ok(app.element("day-inspector").innerHTML.includes("(day " + first.day + ")"), "jump opens that day");
+    ok(app.element("day-inspector").innerHTML.includes(first.courseName + ": " + first.topicName), "jump reaches the promised topic");
+  }
+});
+
+test("an empty cram window hides the old jump and does not invent a forecast or completed work", function () {
+  const workspace = singleTopicWorkspace({ examDay: 3 });
+  const app = bootApp(JSON.stringify({ workspace, strategy: "spaced_optimal" }));
+  const jump = app.element("jump-to-next-block-top");
+  equal(jump.hidden, false, "the early window supports spaced study");
+  ok(app.element("cram-strategy-button").innerHTML.includes("No study"), "zero minutes are labeled on the choice");
+  app.click("cram-strategy-button");
+  equal(jump.hidden, true, "the old jump is hidden");
+  equal(jump.onclick, null, "the old jump cannot run");
+  equal(app.element("next-block-value").textContent, "No study blocks scheduled.", "empty differs from complete");
+  ok(app.element("hero-title").textContent.includes("No study time fits this strategy"), "the student can try a different strategy");
+  app.click("spaced_optimal");
+  equal(jump.hidden, false, "switching back restores the next block");
+  app.editCourse(0, { courseField: "examDay" }, "");
+  app.flushTimers();
+  ok(!app.element("spaced_optimal").innerHTML.includes("%"), "an invalid draft clears previous estimates");
+});
+
+test("printing in evening mode keeps the paper light and every scheduled time range intact", function () {
+  const app = bootApp(null);
+  app.click("theme-toggle");
+  app.fireWindowEvent("beforeprint");
+  const saved = JSON.parse(app.saved());
+  const blocks = engine.scheduleWorkspace(saved.workspace, saved.strategy).blocks;
+  const brief = app.element("print-brief").innerHTML;
+  const ranges = Array.from(brief.matchAll(/<span class='print-time'>([^<]+)<\/span>/g), match => match[1]);
+  deepEqual(ranges, blocks.map(block => block.start + "-" + block.end), "each block has a separate unbroken time range");
+  const print = readFileSync(path.join(projectRoot, "styles.css"), "utf8").split("@media print")[1].split("@media")[0];
+  ok(/html\[data-theme="dark"\]\s*\{[^}]*color-scheme:\s*light/.test(print), "the dark root does not paint black paper margins");
+  ok(/\.print-time\s*\{[^}]*white-space:\s*nowrap/.test(print), "time ranges do not split at the hyphen");
 });
 
 after(function printAssertionCount() {

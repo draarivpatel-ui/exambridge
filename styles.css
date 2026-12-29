@@ -455,9 +455,8 @@ input[type="range"] {
 
 .strategy-picker {
   grid-column: span 2;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: 1fr 1.2fr 1fr;
   gap: 0.3rem;
   min-width: 0;
   margin: 0;
@@ -476,12 +475,29 @@ input[type="range"] {
 }
 
 .strategy-button {
-  padding: 0.42rem 0.42rem;
+  min-width: 0;
+  padding: 0.35rem 0.1rem;
+  border-radius: 10px;
   border-color: transparent;
   background: transparent;
-  color: var(--muted);
-  font-size: 0.84rem;
-  white-space: nowrap;
+  color: var(--primary);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.strategy-button strong,
+.strategy-button span {
+  display: block;
+}
+
+.strategy-button strong {
+  margin: 0.12rem 0;
+  font: 800 1.05rem var(--mono);
+}
+
+.strategy-button span {
+  font-size: 0.76rem;
+  font-weight: 500;
 }
 
 .strategy-button.active {
@@ -2448,7 +2464,15 @@ html[data-theme="dark"] button.shock-toggle.active {
 @media print {
   @page {
     size: auto;
-    margin: 0.35in;
+    margin: 0.35in 0.5in;
+    background: white;
+  }
+
+  /* The root color scheme also paints the page margins in evening mode. */
+  :root,
+  html[data-theme="dark"] {
+    color-scheme: light;
+    --border: #E5DDD0;
   }
 
   html,
@@ -2467,6 +2491,10 @@ html[data-theme="dark"] button.shock-toggle.active {
     font-family: var(--sans);
     font-size: 7.8pt;
     line-height: 1.22;
+  }
+
+  .print-brief p {
+    margin: 3pt 0;
   }
 
   .print-brief h1 {
@@ -2512,11 +2540,15 @@ html[data-theme="dark"] button.shock-toggle.active {
     vertical-align: top;
   }
 
-  /* P2: keep date and time tokens together so Letter/A4 print never splits
-     "09:00-09:45" or "Mon 05-18" across lines. Only the leading date/time
-     columns get nowrap; the final descriptive column wraps normally. */
-  .print-brief td:first-child,
-  .print-brief td:nth-child(2) {
+  .print-brief td {
+    overflow-wrap: anywhere;
+  }
+
+  /* Keep dates and individual time ranges intact, including inside the daily plan.
+     Course and student names in the first column may need to wrap. */
+  .print-blocks td:first-child,
+  .print-brief td:nth-child(2),
+  .print-time {
     white-space: nowrap;
   }
 

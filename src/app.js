@@ -55,7 +55,6 @@
     quickEditAvailability: document.getElementById("quick-edit-availability"),
     quickStressTest: document.getElementById("quick-stress-test"),
     sampleDateBadge: document.getElementById("sample-date-badge"),
-    cramStrategyButton: document.getElementById("cram-strategy-button"),
     metricRecall: document.getElementById("metric-recall"),
     metricWorst: document.getElementById("metric-worst"),
     metricWorstSub: document.getElementById("metric-worst-sub"),
@@ -479,12 +478,6 @@
     syncRange(elements.sleepGuard, settings.sleepGuardHours, 6, 9.5, 0.25);
     elements.sleepValue.textContent = Number(settings.sleepGuardHours).toFixed(2).replace(/0+$/, "").replace(/\.$/, "") + " h";
     elements.blockMinutes.value = String(settings.blockMinutes);
-    elements.cramStrategyButton.textContent = strategyName("cram_last_minute");
-    elements.strategyButtons.forEach(function eachButton(button) {
-      const active = button.dataset.strategy === state.strategy;
-      button.classList.toggle("active", active);
-      button.setAttribute("aria-pressed", active ? "true" : "false");
-    });
     const currentCurve = state.curveCourse;
     const options = ["<option value='all'>All courses</option>"].concat(state.workspace.courses.map(function optionFor(course) {
       return "<option value='" + escapeHtml(course.id) + "'>" + escapeHtml(course.name) + "</option>";
@@ -621,35 +614,54 @@
     }).join("") + "</ul>";
   }
 
+  function referenceStrategy() {
+    return state.strategy === "spaced_optimal" ? "equal_time" : "spaced_optimal";
+  }
+
   function renderHero() {
-    if (!comparison) {
+    // Show the time budget alongside each forecast. Cram can use far fewer slots.
+    elements.strategyButtons.forEach(function renderChoice(button) {
+      const strategy = button.dataset.strategy;
+      const active = strategy === state.strategy;
+      const result = resultForStrategy(strategy);
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-pressed", active ? "true" : "false");
+      let label = escapeHtml(strategyName(strategy));
+      if (result) {
+        const metrics = result.metrics;
+        const recall = metrics.totalMinutes ? percent(metrics.worstTopicRecallPercent) : "No study";
+        label += "<strong>" + recall + "</strong><span>" + metrics.totalMinutes + " min</span>";
+      }
+      button.innerHTML = label;
+    });
+    if (!activeResult) {
       elements.heroTitle.textContent = "Fix the highlighted entries to rebuild your plan.";
       return;
     }
-    const spaced = comparison.spaced.metrics;
-    const equal = comparison.equal.metrics;
-    if (spaced.totalMinutes === 0 && equal.totalMinutes === 0) {
-      // With zero schedulable minutes every strategy is empty, so a recall percentage
-      // would just be raw decay with no reviews. Say plainly that there is no study time.
-      elements.heroTitle.textContent = "No study time available. Add free windows or raise the daily cap to build a plan.";
+    const current = activeResult.metrics;
+    const reference = referenceStrategy();
+    const other = resultForStrategy(reference).metrics;
+    if (!current.totalMinutes) {
+      elements.heroTitle.textContent = comparison.spaced.metrics.totalMinutes || comparison.equal.metrics.totalMinutes
+        ? "No study time fits this strategy. Try another plan or edit availability."
+        : "No study time available. Add free windows or raise the daily cap to build a plan.";
       return;
     }
-    // P1-8: name BOTH strategies explicitly so the headline never omits which plan is which,
-    // and use "Lowest estimated recall" with percentage-point differences.
-    const spacedName = strategyName("spaced_optimal");
-    const equalName = strategyName("equal_time");
-    const pair = percentPair(spaced.worstTopicRecallPercent, equal.worstTopicRecallPercent);
-    const pointGap = Math.abs(spaced.worstTopicRecallPercent - equal.worstTopicRecallPercent).toFixed(1);
-    const highlight = "<strong>" + escapeHtml(spacedName) + " " + pair[0] + " vs " + escapeHtml(equalName) + " " + pair[1] + "</strong>";
-    if (spaced.totalMinutes === equal.totalMinutes) {
-      elements.heroTitle.innerHTML = "Lowest estimated recall: " + highlight + " (" + pointGap + " pts) on the same study time.";
-    } else if (spaced.totalMinutes < equal.totalMinutes) {
-      elements.heroTitle.innerHTML = "Lowest estimated recall: " + highlight + " (" + pointGap + " pts) with " +
-        (equal.totalMinutes - spaced.totalMinutes) + " fewer minutes for " + escapeHtml(spacedName) + ".";
-    } else {
-      elements.heroTitle.innerHTML = "Lowest estimated recall: " + highlight + " (" + pointGap + " pts) using " +
-        spaced.totalMinutes + " vs " + equal.totalMinutes + " minutes.";
+    const currentName = escapeHtml(strategyName(state.strategy));
+    const otherName = escapeHtml(strategyName(reference));
+    const pair = percentPair(current.worstTopicRecallPercent, other.worstTopicRecallPercent);
+    if (!other.totalMinutes) {
+      elements.heroTitle.innerHTML = "<strong>" + currentName + " " + pair[0] +
+        "</strong> estimated recall on your weakest topic. No study time fits " + otherName + ".";
+      return;
     }
+    // Compare the displayed values so the difference always agrees with the cards.
+    const gap = Number((parseFloat(pair[0]) - parseFloat(pair[1])).toFixed(1));
+    const minutes = current.totalMinutes - other.totalMinutes;
+    const difference = gap === 0 ? "tied" : Math.abs(gap).toFixed(1) + " pts " + (gap > 0 ? "higher" : "lower");
+    const time = minutes === 0 ? "same study time" : Math.abs(minutes) + (minutes > 0 ? " more" : " fewer") + " minutes";
+    elements.heroTitle.innerHTML = "<strong>" + currentName + " " + pair[0] + " vs " + otherName + " " + pair[1] +
+      "</strong> estimated recall on your weakest topic (" + difference + ", " + time + ").";
   }
 
   // P1-8: first-screen next study block readout. Shows the next unfinished block from the
@@ -673,7 +685,7 @@
       return !block.history && !block.done && block.day >= fromDay;
     });
     if (!nextBlock) {
-      elements.nextBlockValue.textContent = "All blocks complete.";
+      elements.nextBlockValue.textContent = activeResult.blocks.length ? "All blocks complete." : "No study blocks scheduled.";
       if (elements.jumpToNextBlockTop) {
         elements.jumpToNextBlockTop.hidden = true;
         elements.jumpToNextBlockTop.onclick = null;
@@ -730,8 +742,9 @@
     }
     elements.metricRecall.textContent = percent(metrics.examRecallPercent);
     elements.metricWorst.textContent = percent(metrics.worstTopicRecallPercent);
-    const reference = state.strategy === "spaced_optimal" ? "equal_time" : "spaced_optimal";
-    elements.metricWorstSub.textContent = strategyName(reference) + ": " + percent(resultForStrategy(reference).metrics.worstTopicRecallPercent);
+    const reference = referenceStrategy();
+    const other = resultForStrategy(reference).metrics;
+    elements.metricWorstSub.textContent = strategyName(reference) + ": " + (other.totalMinutes ? percent(other.worstTopicRecallPercent) : "No study time");
     elements.metricMinutes.textContent = metrics.totalMinutes + " min";
     elements.metricFairness.innerHTML = inlineMetric(percent(metrics.jainFairness * 100, 0), "Peak " + metrics.peakDailyMinutes + " min");
     elements.metricSleep.innerHTML = inlineMetric(sleepHours(metrics), sleepDetail(metrics));
@@ -4240,7 +4253,8 @@
     });
     const blockRows = Array.from(blocksByDay.keys()).sort(function byDay(a, b) { return a - b; }).map(function dayRow(day) {
       const plan = blocksByDay.get(day).map(function blockText(block) {
-        return escapeHtml((block.done ? CHECK_MARK + " " : "") + block.start + "-" + block.end + " " + block.courseName + ": " + block.topicName);
+        return "<span class='print-time'>" + escapeHtml((block.done ? CHECK_MARK + " " : "") + block.start + "-" + block.end) +
+          "</span> " + escapeHtml(block.courseName + ": " + block.topicName);
       }).join("; ");
       return "<tr><td>" + escapeHtml(dayLabel(day)) + "</td><td>Day " + day + "</td><td>" + plan + "</td></tr>";
     }).join("");
@@ -4308,7 +4322,7 @@
       advisorPrint +
       calibrationPrint +
       podPrint +
-      "<h2>Study blocks</h2><table><thead><tr><th>Date</th><th>Day</th><th>Focused plan</th></tr></thead><tbody>" + blockRows + "</tbody></table>";
+      "<h2>Study blocks</h2><table class='print-blocks'><thead><tr><th>Date</th><th>Day</th><th>Focused plan</th></tr></thead><tbody>" + blockRows + "</tbody></table>";
   }
 
   function attachEvents() {
@@ -4342,6 +4356,8 @@
         state.strategy = button.dataset.strategy;
         activeResult = resultForStrategy(state.strategy);
         syncControlValues();
+        renderHero();
+        renderNextBlockBar();
         renderMetrics();
         renderComparison();
         drawTimeline();
