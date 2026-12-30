@@ -4476,8 +4476,8 @@ test("v18 fix 5: print brief CSS targets one page on Letter and A4", function ()
 test("v18 fix 6: division header is present in README and DEVPOST pack", function () {
   const readme = readFileSync(path.join(projectRoot, "README.md"), "utf8");
   const pack = readFileSync(path.join(projectRoot, "DEVPOST_SUBMISSION_PACK.md"), "utf8");
-  ok(readme.includes("Division: Middle & High School (Grades 6-12)"), "README.md states the division");
-  ok(pack.includes("Division: Middle & High School (Grades 6-12)"), "DEVPOST_SUBMISSION_PACK.md states the division");
+  ok(readme.includes("Division: Middle & High School"), "README.md states the division");
+  ok(pack.includes("Division: Middle & High School"), "DEVPOST_SUBMISSION_PACK.md states the division");
   // The division header appears near the top of each file.
   const readmeLines = readme.split("\n");
   const packLines = pack.split("\n");

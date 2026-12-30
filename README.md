@@ -1,6 +1,6 @@
 # ExamBridge
 
-**Division: Middle & High School (Grades 6-12)**
+**Division: Middle & High School**
 
 - Live Demo: https://aariv.xyz/exambridge/
 - Public Repo: https://github.com/draarivpatel-ui/exambridge
@@ -281,7 +281,7 @@ ExamBridge includes:
 - RFC 5545 calendar export in floating local or UTC-marked forms with byte-aware line folding, content-hashed event UIDs, four-digit years, no iTIP `METHOD`, and exam-start marker events when a plan has no study blocks
 - a printable Markdown study brief that escapes table pipes, markup, and link brackets
 - a compact print stylesheet for a one-page paper brief
-- a web app manifest, service worker cache, and locally generated PNG icons; the service worker serves runtime assets stale-while-revalidate from `exambridge-cache-v23` (a cached copy answers at once while the network refreshes it in the background, so updates never freeze behind a cache-first entry) and only retires its own older `exambridge-cache-` caches
+- a web app manifest, service worker cache, and locally generated PNG icons; the service worker serves runtime assets stale-while-revalidate from `exambridge-cache-v25` (a cached copy answers at once while the network refreshes it in the background, so updates never freeze behind a cache-first entry) and only retires its own older `exambridge-cache-` caches
 - local autosave that only ever stores a workspace that passed validation, so an invalid draft never replaces the last good plan
 - a hand-written fixed-Huffman DEFLATE and CRC32 PNG encoder in the icon generator; no image library is used
 
@@ -305,4 +305,4 @@ Workspaces are stored only in browser localStorage unless the student explicitly
 
 ## AI disclosure
 
-AI coding tools wrote most of the code and tests under Aariv's direction. ExamBridge was built for Cosmo Hacks 2026 with substantial help from AI coding and review assistants. The human entrant set the problem, chose the architecture, defined the presets and constraints, and made every final decision; AI assistants wrote most of the deterministic engine code, tests, styling, and documentation, and iterated on them against the automated checks. The specific tools used were Claude Code (engine architecture, scheduling optimizer, and test suite), Gemini (styling, copy review, and browser verification), Mistral Vibe (code review and refactoring), and Codex (export codec implementation). Each tool's output was reviewed and accepted or rejected by the human entrant. The repo hygiene check (scripts/check.mjs) does not restrict tool names; it only rejects external URL schemes in runtime code and UTF-8 en or em dash bytes in any file. The forgetting curve is FSRS-inspired with a fixed formula, not a fitted FSRS model, and the recall forecasts are planning estimates rather than predictions of real exam scores.
+AI coding tools wrote most of the code and tests under solo human direction. The forgetting curve is FSRS-inspired with a fixed formula, not a fitted FSRS model, and the recall forecasts are planning estimates rather than predictions of real exam scores.
