@@ -902,6 +902,9 @@
   }
 
   function hourLabel(minutes) {
+    if (!finiteNumber(minutes)) {
+      return "--:--";
+    }
     const total = Math.max(0, Math.round(minutes));
     const hour = Math.floor(total / 60) % 24;
     const minute = total % 60;
@@ -3715,6 +3718,13 @@
       lines.push("DTEND:" + timestamp(block.day, block.endMin));
       lines.push(foldICSLine("SUMMARY:ExamBridge " + escapeICSText(block.courseName) + ": " + escapeICSText(block.topicName)));
       lines.push(foldICSLine("DESCRIPTION:" + escapeICSText("Focused review block. Difficulty " + block.difficulty + ". Stability " + round(block.stabilityAfter, 2) + " days.")));
+      if (options && options.studyReminders === true && !block.done) {
+        const prompt = block.courseName + " in 10 min. Explain " + block.topicName +
+          " from memory, then check your notes. " + block.minutes + " min review.";
+        lines.push("BEGIN:VALARM", "ACTION:DISPLAY", "TRIGGER:-PT10M");
+        lines.push(foldICSLine("DESCRIPTION:" + escapeICSText(prompt)));
+        lines.push("END:VALARM");
+      }
       lines.push("END:VEVENT");
     });
     if (!scheduleResult.blocks.length) {
@@ -3741,6 +3751,7 @@
   function markdownEscape(value) {
     return String(value)
       .replace(/\\/g, "\\\\")
+      .replace(/`/g, "\\`")
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
@@ -4180,6 +4191,31 @@
     };
   }
 
+  // A block that no longer fits its original time may still be rescheduled.
+  // Count those blocks against the new deadline, separately from net study minutes.
+  function deadlinePreview(before, after, applied) {
+    const move = applied.find(function moved(entry) { return entry.ok && entry.id === "exam_earlier"; });
+    if (!move) {
+      return null;
+    }
+    function sameCourse(course) { return course.id === move.courseId; }
+    const original = before.courseOutcomes.find(sameCourse);
+    const revised = after.courseOutcomes.find(sameCourse);
+    function pending(block) { return block.courseId === move.courseId && !block.done; }
+    const displaced = before.blocks.filter(function tooLate(block) {
+      return pending(block) && block.day + block.endMin / DAY_MINUTES > revised.examTime + EPSILON;
+    });
+    return {
+      courseName: revised.name,
+      fromDay: original.examDay,
+      toDay: revised.examDay,
+      displacedBlocks: displaced.length,
+      beforeRecall: original.recallPercent,
+      afterRecall: revised.recallPercent,
+      nextReview: after.blocks.find(pending) || null
+    };
+  }
+
   // Runs the real deterministic optimizer on the current workspace and on the shocked copy, so
   // every delta is exact optimizer output rather than an estimate. Recall percentages carry one
   // decimal, the same precision the metric cards show.
@@ -4201,6 +4237,7 @@
       strategy: chosenStrategy,
       applied: shocked.applied,
       workspace: shocked.workspace,
+      deadline: deadlinePreview(before, after, shocked.applied),
       before: beforeSummary,
       after: afterSummary,
       deltas: {

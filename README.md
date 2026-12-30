@@ -14,11 +14,19 @@ ExamBridge is an original, offline-first finals-week planner built for Cosmo Hac
 
 The project has zero runtime dependencies, zero development dependencies, and no network-required assets. It is designed to keep working when campus Wi-Fi does not.
 
+## Earlier exams and review reminders in v26
+
+Try **Exam 1 day earlier** in What-If Exam Shock. The preview names the course and shows both dates. It counts original reviews that would finish too late, even if the planner finds a replacement. The course forecast and next unfinished review reflect all selected shocks. Clear the preview to keep the original plan, or apply it to update the schedule.
+
+Under **Export & Share**, turn on **10 min alerts** before downloading **Calendar file**. Each unfinished review gets a display reminder with the topic, duration and a prompt to explain it from memory. Completed blocks and exam markers stay silent. Reminders are off by default and depend on the importing calendar's alarm settings.
+
+Markdown briefs preserve literal backticks. Invalid clock values display `--:--`. The service worker caches nine entries in `exambridge-cache-v26`.
+
 ## Phone controls and export in v25
 
 On phones, the preset gets its own row so the full name fits. Switching presets asks before replacing an edited plan or draft. Use **Export & Share** in the header to jump to the print and download controls without losing an incoming plan link. Local saving and offline access are reported separately. The default study brief fits one page on Letter or A4 in Chromium. Longer custom plans may need more pages.
 
-The service worker uses `exambridge-cache-v25`.
+The v25 release used `exambridge-cache-v25`.
 
 ## Strategy and print updates in v24
 
@@ -28,11 +36,11 @@ The study brief uses a light print palette in both screen themes, half-inch side
 
 ## Changes in v23
 
-v23 fixed every P0, P1, and P2 defect from Astra High's independent adversarial judge audit: share links and plan files now carry the active strategy so a recipient sees the identical schedule; both exam-move paths share one strict interval-collision guard that covers finished blocks in any course, all other exams, and overnight sittings; previews are cleanly separated from committed plans in every export; reset restores the original strategy and dates; quiz calibration reports Mean Absolute Error alongside signed bias and flags canceling errors as mixed evidence; self-rated and verified recall are distinguished everywhere; the pod matcher never invents ratings for unrated subjects; and `__proto__`/`toString` topic IDs score cleanly through null-prototype maps.
+v23 fixed every P0, P1, and P2 defect from an independent adversarial judge audit: share links and plan files now carry the active strategy so a recipient sees the identical schedule; both exam-move paths share one strict interval-collision guard that covers finished blocks in any course, all other exams, and overnight sittings; previews are cleanly separated from committed plans in every export; reset restores the original strategy and dates; quiz calibration reports Mean Absolute Error alongside signed bias and flags canceling errors as mixed evidence; self-rated and verified recall are distinguished everywhere; the pod matcher never invents ratings for unrated subjects; and `__proto__`/`toString` topic IDs score cleanly through null-prototype maps.
 
 v23.1 finishes the remaining first-screen UI items: a dated Next Study Block readout with quick-jump buttons to Edit exams, Edit availability, and the Stress-Test Comparator sits directly under the hero; the next-block search no longer skips an unfinished block on the inspected day; a visible Sample date badge (for example "Sample: May 2026") sits under the preset selector; the preset select fills its grid cell; every section helper hint moved from below its heading to sit beside the action or control it explains; and coincident study-pod map markers stagger across five vertical slots on narrow phones instead of overlapping.
 
-Ten releases since v12, each shipped with regression tests and a service-worker cache bump. v13 added the What-If Exam Shock stress simulator and zero-backend share links. v14 added the Bottleneck Advisor with one-click recovery proof. v15 added the Daily Check-In missed-day simulator and cognitive load heatmap. v16 added the Mastery Quick-Check and Forgetting-Curve Recalibrator with the Calibration Strip. v17 fixed a Calibration Strip right-edge label clipping bug. v18 fixed five judge-ranked trust faults. v19 fixed every defect in an independent judge audit. v20 fixed all five remaining code blockers from a second independent re-audit. v21 fixed all four P1 blockers from the independent final re-audit: tested-topic existence validation for syllabus binding (deleted or ID-replaced tested topics now fall back to the self-rated quiz instead of scoring against absent IDs), factual per-topic time movement reporting without mastery inference (a 24-course all-wrong audit), effective per-day cap display in the daily breakdown table (personal availability limits now show the real cap, not the stale global maximum), and shock preview staleness guards (synchronous invalidation on any workspace edit, live snapshot verification before Apply shock, and Apply Recovery disabled while a shock preview is active). v22 added the Stress-Test Comparator.
+Versions 13 through 22 each shipped with regression tests and a service-worker cache bump. v13 added the What-If Exam Shock stress simulator and zero-backend share links. v14 added the Bottleneck Advisor with one-click recovery proof. v15 added the Daily Check-In missed-day simulator and cognitive load heatmap. v16 added the Mastery Quick-Check and Forgetting-Curve Recalibrator with the Calibration Strip. v17 fixed a Calibration Strip right-edge label clipping bug. v18 fixed five judge-ranked trust faults. v19 fixed every defect in an independent judge audit. v20 fixed all five remaining code blockers from a second independent re-audit. v21 fixed all four P1 blockers from the independent final re-audit: tested-topic existence validation for syllabus binding (deleted or ID-replaced tested topics now fall back to the self-rated quiz instead of scoring against absent IDs), factual per-topic time movement reporting without mastery inference (a 24-course all-wrong audit), effective per-day cap display in the daily breakdown table (personal availability limits now show the real cap, not the stale global maximum), and shock preview staleness guards (synchronous invalidation on any workspace edit, live snapshot verification before Apply shock, and Apply Recovery disabled while a shock preview is active). v22 added the Stress-Test Comparator.
 
 ## Why ExamBridge stands out
 
@@ -58,7 +66,7 @@ npm run check
 npm test
 ```
 
-The check script verifies JavaScript syntax, the empty dependency objects, offline asset paths, PNG signatures, absence of external scheme strings in runtime code (documentation files may reference project URLs), and absence of UTF-8 en or em dash bytes. Run `npm test` for the test totals and the exact assertion count.
+The check script verifies JavaScript syntax, the empty dependency objects, offline asset paths, PNG signatures, absence of external scheme strings in runtime code (documentation files may reference project URLs), and absence of UTF-8 en or em dash bytes. In v26, `npm test` passes 227 tests with 5230 assertions (`EXACT_ASSERTION_COUNT=5230`). The project check covers 18 files, including seven JavaScript files, with zero errors.
 
 Useful regeneration command:
 
@@ -76,7 +84,7 @@ npm run icons
 - **Pod matcher never invents ratings (P1-6).** Peer tutoring requires an explicit learner rating and an explicit teacher rating for the subject. "Mastery-lift points" is renamed "rating-gap minutes" to describe what it actually computes (rating gap x scheduled minutes). The independent-suggestions warning now appears in Markdown too.
 - **Null-prototype maps end to end (P1-7).** `Object.create(null)` is used in the UI confidence map and engine canonical fingerprinting, so `__proto__` and `toString` topic IDs score cleanly in live Quick-Check.
 - **Polish (P1-8, P2).** The hero names both strategies explicitly with percentage-point differences. The preset select fills its grid cell. PDF date/time tokens stay together with `white-space: nowrap`. The service worker cache is bumped to `exambridge-cache-v23`.
-- Added 13 regression tests (210 total, 5063 assertions) covering every audit repair.
+- Added 13 regression tests covering the audit repairs. The v23 release used `exambridge-cache-v23`.
 
 ## What changed in v22
 
@@ -93,8 +101,8 @@ npm run icons
 
 The flu and crunch rows share the same minute totals because each takes 540 minutes of study room out of the week in whole blocks; the days, topics, and floors differ. A disruption that cannot happen on the current plan says why instead of showing numbers.
 
-- Added 8 regression tests (210 total, 5063 assertions), including an independent recount of the minute split across all six presets and all three strategies.
-- Service worker cache bumped to `exambridge-cache-v23`.
+- Added 8 regression tests (197 total, 4933 assertions), including an independent recount of the minute split across all six presets and all three strategies.
+- Service worker cache bumped to `exambridge-cache-v22`.
 
 ## What changed in v21
 
@@ -281,7 +289,7 @@ ExamBridge includes:
 - RFC 5545 calendar export in floating local or UTC-marked forms with byte-aware line folding, content-hashed event UIDs, four-digit years, no iTIP `METHOD`, and exam-start marker events when a plan has no study blocks
 - a printable Markdown study brief that escapes table pipes, markup, and link brackets
 - a compact print stylesheet for a one-page paper brief
-- a web app manifest, service worker cache, and locally generated PNG icons; the service worker serves runtime assets stale-while-revalidate from `exambridge-cache-v25` (a cached copy answers at once while the network refreshes it in the background, so updates never freeze behind a cache-first entry) and only retires its own older `exambridge-cache-` caches
+- a web app manifest, service worker cache, and locally generated PNG icons; the service worker serves runtime assets stale-while-revalidate from `exambridge-cache-v26` (a cached copy answers at once while the network refreshes it in the background, so updates never freeze behind a cache-first entry) and only retires its own older `exambridge-cache-` caches
 - local autosave that only ever stores a workspace that passed validation, so an invalid draft never replaces the last good plan
 - a hand-written fixed-Huffman DEFLATE and CRC32 PNG encoder in the icon generator; no image library is used
 

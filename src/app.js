@@ -92,6 +92,7 @@
     downloadCsvButton: document.getElementById("download-csv-button"),
     downloadIcsButton: document.getElementById("download-ics-button"),
     utcTimesToggle: document.getElementById("utc-times-toggle"),
+    studyReminders: document.getElementById("study-reminders"),
     copyMarkdownButton: document.getElementById("copy-markdown-button"),
     copyStatus: document.getElementById("copy-status"),
     markdownCopyOutput: document.getElementById("markdown-copy-output"),
@@ -2415,6 +2416,27 @@
       "<span class='shock-delta-change'>" + escapeHtml(changeText) + "</span></div>";
   }
 
+  function deadlinePreviewHtml(deadline) {
+    if (!deadline) {
+      return "";
+    }
+    function dateHtml(day) {
+      const iso = engine.dateForPlanDay(state.workspace.meta.startDate, day);
+      return "<time datetime='" + iso + "'>" + dayLabel(day) + "</time>";
+    }
+    const count = deadline.displacedBlocks;
+    const impact = count === 0 ? "No original review ends past the new deadline." :
+      count + (count === 1 ? " original review ends" : " original reviews end") + " too late for the new deadline.";
+    const next = deadline.nextReview;
+    const action = next ? "Next, review " + escapeHtml(next.topicName) + " on " + dateHtml(next.day) +
+      " at " + next.start + " (" + next.minutes + " min)." : "No unfinished review is scheduled for this course.";
+    return "<div class='shock-deadline'><strong>" + escapeHtml(deadline.courseName) + " moves from " +
+      dateHtml(deadline.fromDay) + " to " + dateHtml(deadline.toDay) + "</strong>" +
+      "<span>" + impact + " Estimated course recall for the selected shocks goes from " +
+      percent(deadline.beforeRecall) + " to " + percent(deadline.afterRecall) + ".</span>" +
+      "<span>" + action + "</span></div>";
+  }
+
   function renderShockPanel() {
     elements.shockToggleButtons.forEach(function eachButton(button) {
       const active = shockSelection.includes(button.dataset.shock);
@@ -2462,7 +2484,8 @@
       return "<li>Sick day skips day " + entry.day + " (the first day with a genuinely free block-sized window).</li>";
     });
     const allNotes = notes.concat(sleepNotes).concat(sickNotes);
-    elements.shockDeltas.innerHTML = rows.join("") + (allNotes.length ? "<ul class='shock-notes'>" + allNotes.join("") + "</ul>" : "");
+    elements.shockDeltas.innerHTML = rows.join("") + deadlinePreviewHtml(shockPreview.deadline) +
+      (allNotes.length ? "<ul class='shock-notes'>" + allNotes.join("") + "</ul>" : "");
   }
 
   // Re-runs the real optimizer on the shocked copy. Called on toggle, on every recompute, and
@@ -4882,7 +4905,7 @@
         if (utc) {
           syncUtcOffsetMinutes();
         }
-        const icsOptions = { utc: utc };
+        const icsOptions = { utc, studyReminders: elements.studyReminders.checked };
         if (utc) {
           // Resolve the UTC offset per event date so a plan spanning a DST transition
           // exports each block with the offset in force on that block's own date.

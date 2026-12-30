@@ -763,7 +763,7 @@ test("Markdown study brief export is printable and complete", function () {
   equal(engine._internals.markdownEscape("<b>|pipe</b>\nnext"), "&lt;b&gt;\\|pipe&lt;/b&gt; next", "Markdown table cells escape markup, pipes, and line breaks");
 });
 
-test("Sol review: scheduler steps finer than one block so spaced repeats fit one window", function () {
+test("Regression: scheduler steps finer than one block so spaced repeats fit one window", function () {
   const workspace = singleTopicWorkspace();
   equal(engine._internals.candidateStepMinutes(engine.normalizeWorkspace(workspace).settings), 15, "30-minute blocks with 45-minute spacing use a gcd 15-minute candidate step");
   const slots = engine.generateCandidateSlots(workspace);
@@ -778,7 +778,7 @@ test("Sol review: scheduler steps finer than one block so spaced repeats fit one
   });
 });
 
-test("Sol review: adjacent availability merges before block filtering and sub-minute blocks survive", function () {
+test("Regression: adjacent availability merges before block filtering and sub-minute blocks survive", function () {
   const adjacent = singleTopicWorkspace({ availability: [{ day: 0, maxMinutes: 120, windows: [{ start: 8, end: 8.25 }, { start: 8.25, end: 8.5 }] }] });
   const adjacentSlots = engine.generateCandidateSlots(adjacent);
   equal(adjacentSlots.length, 1, "two adjacent 15-minute windows merge into exactly one 30-minute candidate");
@@ -796,7 +796,7 @@ test("Sol review: adjacent availability merges before block filtering and sub-mi
   equal(engine.assignmentIsValid(blocked, [{ day: 0, startMin: 480, endMin: 510, minutes: 30 }], [topicKeyValue]), true, "a block ending before the commitment stays valid");
 });
 
-test("Sol review: tiny stabilities are rejected cleanly and the ceiling holds at any duration", function () {
+test("Regression: tiny stabilities are rejected cleanly and the ceiling holds at any duration", function () {
   const tiny = singleTopicWorkspace();
   tiny.courses[0].topics[0].stability = 1e-8;
   let validation = null;
@@ -823,7 +823,7 @@ test("Sol review: tiny stabilities are rejected cleanly and the ceiling holds at
   greater(explained.uncappedGain, explained.rawGain, "the gain cap engages for very long reviews");
 });
 
-test("Sol review: forged slot timestamps cannot bypass exam deadlines", function () {
+test("Regression: forged slot timestamps cannot bypass exam deadlines", function () {
   const workspace = smallWorkspace();
   workspace.availability.push({ day: 2, maxMinutes: 90, windows: [{ start: 8, end: 10.25 }] });
   const key = engine.topicCatalog(engine.normalizeWorkspace(workspace)).find(function findAlpha(topic) { return topic.topicId === "t1"; }).key;
@@ -833,7 +833,7 @@ test("Sol review: forged slot timestamps cannot bypass exam deadlines", function
   equal(engine.assignmentIsValid(workspace, honest, [key]), true, "a slot before the exam is accepted even with forged late timestamps");
 });
 
-test("Sol review: peer teaching checks contiguous non-overlapping session times", function () {
+test("Regression: peer teaching checks contiguous non-overlapping session times", function () {
   const pod = {
     students: [
       { id: "a", name: "A", freeWindows: [{ day: 1, start: 17.25, end: 18 }], confidence: { X: 2, Y: 2, Z: 5 } },
@@ -855,7 +855,7 @@ test("Sol review: peer teaching checks contiguous non-overlapping session times"
   equal(engine.matchStudyPod(fragmented, { sessionMinutes: 30 }).matches.length, 0, "two 20-minute fragments never count as a 30-minute session");
 });
 
-test("Sol review: forecast reaches the real exam time and matches the headline recall", function () {
+test("Regression: forecast reaches the real exam time and matches the headline recall", function () {
   const workspace = presets.getPreset("study_pod_four");
   const comparison = engine.compareStrategies(workspace);
   const forecast = engine.buildRecallForecast(workspace, comparison.spaced);
@@ -882,7 +882,7 @@ test("Sol review: forecast reaches the real exam time and matches the headline r
   almost(sameDayForecast.courses[0].examRecall, sameDayResult.courseOutcomes[0].recall, 1e-12, "same-day review is included in the plotted exam recall");
 });
 
-test("Sol review: calendar export has hashed UIDs, no METHOD, padded years, and never empties", function () {
+test("Regression: calendar export has hashed UIDs, no METHOD, padded years, and never empties", function () {
   const first = engine.scheduleWorkspace(smallWorkspace(), "spaced_optimal");
   const otherWorkspace = smallWorkspace();
   otherWorkspace.courses[0].topics[0].name = "Topic Alpha Revised";
@@ -916,7 +916,7 @@ test("Sol review: calendar export has hashed UIDs, no METHOD, padded years, and 
   equal(engine.validateWorkspace(singleTopicWorkspace({ startDate: "9999-12-31" })).valid, false, "start dates whose plan would pass year 9999 are rejected");
 });
 
-test("Sol review: full-width CSV formula prefixes and Markdown brackets are neutralized", function () {
+test("Regression: full-width CSV formula prefixes and Markdown brackets are neutralized", function () {
   ["\uFF1DSUM(A1)", "\uFF0BCMD", "\uFF0DCMD", "\uFF20SUM(A1)", " \uFF1D1"].forEach(function checkPrefix(text) {
     equal(engine._internals.csvEscape(text).startsWith("'"), true, "full-width formula prefix is neutralized: U+" + text.trim().charCodeAt(0).toString(16).toUpperCase());
   });
@@ -929,16 +929,20 @@ test("Sol review: full-width CSV formula prefixes and Markdown brackets are neut
   equal(/(^|[^\\])\[Win/.test(brief), false, "hostile topic names never produce an active Markdown link in the brief");
 });
 
-test("Sol review: service worker only deletes its own older caches", async function () {
+test("Regression: service worker only deletes its own older caches", async function () {
   const swCode = readFileSync(path.join(projectRoot, "sw.js"), "utf8");
   const currentName = /CACHE_PREFIX\s*=\s*"([^"]+)"/.exec(swCode)[1] + /CACHE_NAME\s*=\s*CACHE_PREFIX\s*\+\s*"([^"]+)"/.exec(swCode)[1];
-  equal(currentName, "exambridge-cache-v25", "core asset changes ship in a bumped service-worker cache");
+  equal(currentName, "exambridge-cache-v26", "core asset changes ship in a bumped service-worker cache");
   const listeners = {};
   const deleted = [];
+  const installed = [];
   const fakeCaches = {
-    keys: function keys() { return Promise.resolve(["exambridge-cache-v1", "exambridge-cache-v4", currentName, "other-app-cache", "workbox-precache-v2", "exambridge-settings"]); },
+    keys: function keys() { return Promise.resolve(["exambridge-cache-v1", "exambridge-cache-v25", currentName, "other-app-cache", "workbox-precache-v2", "exambridge-settings"]); },
     delete: function remove(key) { deleted.push(key); return Promise.resolve(true); },
-    open: function open() { return Promise.resolve({ addAll: function addAll() { return Promise.resolve(); }, put: function put() { return Promise.resolve(); } }); },
+    async open(name) {
+      equal(name, currentName, "install writes to the current cache");
+      return { async addAll(paths) { installed.push(...paths); } };
+    },
     match: function match() { return Promise.resolve(undefined); }
   };
   const fakeSelf = {
@@ -949,12 +953,16 @@ test("Sol review: service worker only deletes its own older caches", async funct
   vm.runInNewContext(swCode, { self: fakeSelf, caches: fakeCaches, Promise, Response: { error: function error() { return null; } } }, { filename: "sw.js" });
   equal(typeof listeners.activate, "function", "service worker registers an activate handler");
   let pending = null;
+  listeners.install({ waitUntil(promise) { pending = promise; } });
+  await pending;
+  deepEqual(installed, ["./", "index.html", "styles.css", "manifest.webmanifest", "src/exambridge_engine.js",
+    "src/presets.js", "src/app.js", "assets/icon-192.png", "assets/icon-512.png"], "install caches all nine shell entries");
   listeners.activate({ waitUntil: function waitUntil(promise) { pending = promise; } });
   await pending;
-  deepEqual(deleted, ["exambridge-cache-v1", "exambridge-cache-v4"], "activate deletes only older exambridge-cache-* entries");
+  deepEqual(deleted, ["exambridge-cache-v1", "exambridge-cache-v25"], "activate deletes only older exambridge-cache-* entries");
 });
 
-test("Sol review: malformed pod windows are rejected and never overwrite the saved plan", function () {
+test("Regression: malformed pod windows are rejected and never overwrite the saved plan", function () {
   ["1 16:15-18:", "1 16:15-18:00; 3 09:", "1 18:00-16:15", "7 16:00-17:00", "1 16:75-18:00", ""].forEach(function checkText(text) {
     const parsed = engine.parsePodWindowsText(text);
     equal(parsed.valid, false, "pod window text is rejected: " + JSON.stringify(text));
@@ -984,7 +992,7 @@ test("Sol review: malformed pod windows are rejected and never overwrite the sav
   deepEqual(JSON.parse(app.saved()).workspace.pod.students[0].freeWindows, [{ day: 1, start: 16.25, end: 18 }], "the corrected window is saved");
 });
 
-test("Sol review: boot preserves a legacy or unreadable autosave", function () {
+test("Regression: boot preserves a legacy or unreadable autosave", function () {
   const legacyWorkspace = smallWorkspace();
   legacyWorkspace.courses[0].topics[0].stability = 0.01;
   const legacy = JSON.stringify({ workspace: legacyWorkspace, strategy: "spaced_optimal", presetId: "study_pod_four", theme: "light" });
@@ -1011,7 +1019,7 @@ test("Sol review: boot preserves a legacy or unreadable autosave", function () {
   equal(JSON.parse(valid.saved()).workspace.meta.name, "Oracle fixture", "a valid autosave is restored");
 });
 
-test("Sol review: 30-minute blocks with 31-minute spacing fill 08:00-09:32 with three blocks", function () {
+test("Regression: 30-minute blocks with 31-minute spacing fill 08:00-09:32 with three blocks", function () {
   const workspace = singleTopicWorkspace({
     settings: { minSpacingMinutes: 31 },
     availability: [{ day: 0, maxMinutes: 120, windows: [{ start: 8, end: 9 + 32 / 60 }] }]
@@ -1025,7 +1033,7 @@ test("Sol review: 30-minute blocks with 31-minute spacing fill 08:00-09:32 with 
   equal(engine.assignmentIsValid(workspace, result.slots, result.assignments), true, "the three-block plan satisfies every hard constraint");
 });
 
-test("Sol review: sub-minute commitments round outward and availability rounds inward", function () {
+test("Regression: sub-minute commitments round outward and availability rounds inward", function () {
   const committed = singleTopicWorkspace({
     availability: [{ day: 0, maxMinutes: 120, windows: [{ start: 8, end: 9.5 }] }],
     blocked: [{ day: 0, start: 8.250001, end: 8.250002, label: "Blip" }]
@@ -1050,7 +1058,7 @@ test("Sol review: sub-minute commitments round outward and availability rounds i
   ok(wideSlots.some(function startsInward(slot) { return slot.startMin === 496; }), "the second window is usable from 08:16");
 });
 
-test("Sol review: service worker reads only its own cache for fetch and navigation fallback", async function () {
+test("Regression: service worker reads only its own cache for fetch and navigation fallback", async function () {
   const swCode = readFileSync(path.join(projectRoot, "sw.js"), "utf8");
   const currentName = /CACHE_PREFIX\s*=\s*"([^"]+)"/.exec(swCode)[1] + /CACHE_NAME\s*=\s*CACHE_PREFIX\s*\+\s*"([^"]+)"/.exec(swCode)[1];
   const listeners = {};
@@ -1122,7 +1130,7 @@ test("Sol review: service worker reads only its own cache for fetch and navigati
   deepEqual(Array.from(new Set(opened)), [currentName], "only the current ExamBridge cache is opened");
 });
 
-test("Sol review: zero-block calendar exam markers keep exact seconds", function () {
+test("Regression: zero-block calendar exam markers keep exact seconds", function () {
   const workspace = singleTopicWorkspace({
     examHour: 9 + 31 / 3600,
     availability: [{ day: 0, maxMinutes: 120, windows: [{ start: 8, end: 8.25 }] }]
@@ -3519,10 +3527,10 @@ test("v15 regression: the check-in and heatmap HTML elements exist and are wired
   ok(/<button type="button" id="undo-missed-day-button"/.test(html), "undo is a real button");
 });
 
-test("the service worker cache is bumped to v25", function () {
+test("the service worker cache is bumped to v26", function () {
   const sw = readFileSync(path.join(projectRoot, "sw.js"), "utf8");
-  ok(/CACHE_PREFIX \+ "v25"/.test(sw), "sw.js cache name is exambridge-cache-v25");
-  ok(!/"v22"/.test(sw), "sw.js no longer references v22");
+  ok(/CACHE_PREFIX \+ "v26"/.test(sw), "sw.js cache name is exambridge-cache-v26");
+  ok(!/"v25"/.test(sw), "sw.js no longer references v25");
 });
 
 test("v15 regression: the check-in and heatmap styles keep narrow viewports and touch targets", function () {
@@ -4191,7 +4199,7 @@ test("v18 regression: calibration strip uses readable HTML labels instead of sca
 });
 
 // =====================================================================
-// v18 Astra judge fixes: comprehensive regression tests
+// v18 judge fixes: comprehensive regression tests
 // =====================================================================
 
 test("v18 fix 1: simulateMissedDay is pure and never mutates the input workspace", function () {
@@ -4489,7 +4497,7 @@ test("v18 fix 6: division header is present in README and DEVPOST pack", functio
 // v19 regression tests: independent judge audit fixes
 // ---------------------------------------------------------------------------
 
-test("v19 P1-1: Astra 45-min to 90-min fixture conserves recovery", function () {
+test("v19 P1-1: 45-min to 90-min fixture conserves recovery", function () {
   // The exact fixture from the independent audit: a 45-minute loss must never report
   // 90 recovered minutes. Recovery is bounded by the missed quantity in both units.
   const w = presets.getPreset("study_pod_four");
@@ -4601,7 +4609,7 @@ test("v19 P1-3: all 18 preset/strategy combos produce honest advisor output", fu
   equal(comboCount, 18, "all 18 preset/strategy combinations were exercised");
 });
 
-test("v19 P1-3: Astra deficit-vs-overload priority fixture", function () {
+test("v19 P1-3: deficit-vs-overload priority fixture", function () {
   // Keep only the first course and first topic, give day 0 one 16:00-16:45 window,
   // set both caps to 45, and set the target just above computed recall. The tiny recall
   // deficit (severity ~0.12) must outrank the overload (severity ~0.40).
@@ -4776,9 +4784,9 @@ test("v19 P2-5: hand-calculated optimal schedule on a tiny instance", function (
   });
 });
 
-// v20 Astra re-audit regression tests.
+// v20 re-audit regression tests.
 
-test("v20 Astra #5: hand-calculated exact schedule on a tiny instance", function () {
+test("v20 #5: hand-calculated exact schedule on a tiny instance", function () {
   // One course, one topic, one 60-minute window on day 0, 30-minute blocks, cap 60.
   // Hand calculation: exactly two 30-minute blocks fit, starting at 08:00 and 08:30.
   const workspace = engine.normalizeWorkspace({
@@ -4823,8 +4831,8 @@ test("v20 Astra #5: hand-calculated exact schedule on a tiny instance", function
   equal(day0Blocks[1].minutes, 30, "second block is exactly 30 minutes");
 });
 
-test("v20 Astra #1: four-to-three Integration Check-In reports exact missed/recovered/lost", function () {
-  // Reproducible case from the Astra re-audit: start from the four-person preset, keep
+test("v20 #1: four-to-three Integration Check-In reports exact missed/recovered/lost", function () {
+  // Reproducible case from the re-audit: start from the four-person preset, keep
   // only Calculus (first two topics) and Biology (all three), exam days 3 and 4 at 13:00.
   // Day 0 has a 45-minute cap; days 1-3 have 360-minute caps with one window each.
   // Simulating day 0 missed must report 45 missed, 0 recovered, 45 lost, 45 extra.
@@ -4887,7 +4895,7 @@ test("v20 Astra #1: four-to-three Integration Check-In reports exact missed/reco
   equal(preview.extraScheduledMinutes, 45, "45 extra minutes scheduled beyond matched recovery");
 });
 
-test("v20 Astra #2: 12+ consecutive calibration submissions never overflow the 240-char meta limit", function () {
+test("v20 #2: 12+ consecutive calibration submissions never overflow the 240-char meta limit", function () {
   const workspace = presets.getPreset("study_pod_four");
   let current = workspace;
   // Submit 15 calibrations with varying confidence to generate 15 distinct fingerprints.
@@ -4908,7 +4916,7 @@ test("v20 Astra #2: 12+ consecutive calibration submissions never overflow the 2
   }
 });
 
-test("v20 Astra #2: renamed tested topic falls back to self-rated quiz", function () {
+test("v20 #2: renamed tested topic falls back to self-rated quiz", function () {
   const workspace = presets.getPreset("study_pod_four");
   // Rename the tested topic "Limits and continuity" to "French vocabulary".
   const renamed = JSON.parse(JSON.stringify(workspace));
@@ -4925,7 +4933,7 @@ test("v20 Astra #2: renamed tested topic falls back to self-rated quiz", functio
   equal(scored.hasBuiltinChecks, false, "scored result confirms no built-in checks");
 });
 
-test("v20 Astra #2: changing only an untested topic confidence does not compound mastery", function () {
+test("v20 #2: changing only an untested topic confidence does not compound mastery", function () {
   const workspace = presets.getPreset("study_pod_four");
   // First submission: perfect answers, all confidence at 50%.
   const first = engine.applyCalibration(workspace, "calc", {
@@ -4949,7 +4957,7 @@ test("v20 Astra #2: changing only an untested topic confidence does not compound
   equal(limitsAfterSecond, limitsAfterFirst, "Limits stability is unchanged on the repeat submission");
 });
 
-test("v20 Astra #2: all-wrong B/A/B answers never report freed minutes from mastered topics", function () {
+test("v20 #2: all-wrong B/A/B answers never report freed minutes from mastered topics", function () {
   const workspace = presets.getPreset("study_pod_four");
   // calc correct answers are [0, 1, 0]. Answer [1, 0, 1] (B/A/B) gets every question wrong.
   // All tested topics become overconfident (confidence 50% vs verified 0%), which LOWERS
@@ -4970,7 +4978,7 @@ test("v20 Astra #2: all-wrong B/A/B answers never report freed minutes from mast
   equal(result.reallocation.freedMinutes, 0, "zero minutes freed from mastered topics when all answers are wrong");
 });
 
-// === v21 Astra final re-audit P1 regression tests ===
+// === v21 final re-audit P1 regression tests ===
 
 test("v21 P1-1: deleting a tested topic falls back to self-rated quiz", function () {
   const workspace = presets.getPreset("study_pod_four");
@@ -5388,7 +5396,7 @@ test("v22 regression: the comparator starts closed, announces status, and fits n
   });
 });
 
-// === v23: Astra High independent adversarial judge audit repairs ===
+// === v23: Independent adversarial judge audit repairs ===
 
 test("v23 P0-1: share links carry strategy and all 9 sender/recipient combinations produce bit-identical schedules", function () {
   const strategies = ["spaced_optimal", "equal_time", "cram_last_minute"];
@@ -5458,7 +5466,7 @@ test("v23 P0-1: plan-file JSON carries strategy and round-trips with v1 backward
 });
 
 test("v23 P0-2: quiz compression rejects a move that overlaps a completed block in another course", function () {
-  // Astra's exact repro: completed Biology Genetics on day 2 at 09:00, then Quiz Compression
+  // Exact repro: completed Biology Genetics on day 2 at 09:00, then Quiz Compression
   // must not move Calculus onto day 2 at 09:00 where it would overlap the finished block.
   const workspace = presets.getPreset("study_pod_four");
   // Remove day 2 from blocked commitments and give it a 09:00-11:00 window.
@@ -5494,7 +5502,7 @@ test("v23 P0-2: quiz compression rejects a move that overlaps a completed block 
 });
 
 test("v23 P0-2: exam-earlier shock rejects a move that collides with another exam", function () {
-  // Astra's exact repro: Biology on day 3 at 09:00, Calculus on day 4 at 09:00. Moving
+  // Exact repro: Biology on day 3 at 09:00, Calculus on day 4 at 09:00. Moving
   // Calculus one day earlier must not land it on top of Biology.
   const workspace = presets.getPreset("study_pod_four");
   workspace.courses = workspace.courses.filter(function keep(course) { return course.id === "calc" || course.id === "bio"; });
@@ -5577,7 +5585,7 @@ test("v23 P1-7: __proto__ and toString topic IDs score cleanly in live Quick-Che
 });
 
 test("v23 P1-6: the pod matcher never invents ratings for subjects a learner never rated", function () {
-  // Astra's exact repro: Maya rates only Calc, Jonah rates only Art. Neither rated the
+  // Exact repro: Maya rates only Calc, Jonah rates only Art. Neither rated the
   // other's subject, so no reciprocal lesson may be scheduled.
   const pod = {
     students: [
@@ -5837,6 +5845,174 @@ test("built-in planner text uses ASCII in the controls, metrics, deltas and brie
   app.click("day-inspector", { blockIndex: "0" });
   ok(app.element("print-brief").innerHTML.includes("[x] "), "the brief still marks finished blocks");
   ok(app.element("day-inspector").innerHTML.includes(">Done</button>"), "finished blocks keep a text label");
+});
+
+test("preset weakest-topic forecasts keep exact engine values and displayed precision", function () {
+  // In display order: spaced plan, equal split, cram.
+  const expected = {
+    ap_finals_crunch: [[88.9338, 77.0742, 83.0544], "88.9 / 77.1 / 83.1"],
+    stem_midterms: [[90.1881, 84.4022, 85.9632], "90.2 / 84.4 / 86.0"],
+    student_athlete: [[86.2731, 84.2245, 83.6148], "86.3 / 84.2 / 83.6"],
+    commuter_part_time: [[84.8323, 82.4167, 80.4375], "84.8 / 82.4 / 80.4"],
+    study_pod_four: [[89.9975, 83.3204, 84.7021], "90.0 / 83.3 / 84.7"],
+    sleep_first_recovery: [[87.2134, 83.377, 85.0847], "87.2 / 83.4 / 85.1"]
+  };
+  const app = bootApp(null);
+  const picker = app.element("preset-select");
+  equal(picker.value, "study_pod_four", "first launch still opens the four-person study pod");
+  equal(app.element("spaced_optimal").getAttribute("aria-pressed"), "true", "spaced plan starts selected");
+  for (const [id, [raw, displayed]] of Object.entries(expected)) {
+    const comparison = engine.compareStrategies(presets.getPreset(id));
+    const actual = ["spaced", "equal", "cram"].map(key => comparison[key].metrics.worstTopicRecallPercent);
+    deepEqual(actual, raw, id + " exact weakest-topic recalls");
+    picker.value = id;
+    picker.listeners.change();
+    const labels = ["spaced_optimal", "equal_time", "cram-strategy-button"].map(function recallLabel(button) {
+      return /<strong>([\d.]+)%<\/strong>/.exec(app.element(button).innerHTML)[1];
+    });
+    equal(labels.join(" / "), displayed, id + " displayed strategy values");
+  }
+});
+
+test("Markdown escapes every backtick after escaping existing backslashes", function () {
+  const escape = engine._internals.markdownEscape;
+  equal(escape("a`b``"), "a\\`b\\`\\`", "single and consecutive delimiters stay literal");
+  equal(escape("\\`|[`]"), "\\\\\\`\\|\\[\\`\\]", "a literal slash cannot cancel the escape");
+  const workspace = singleTopicWorkspace();
+  workspace.courses[0].topics[0].name = "``Cells | DNA``";
+  workspace.courses[0].name = "Bio `101`";
+  const result = engine.scheduleWorkspace(workspace);
+  const brief = engine.exportMarkdownBrief(result);
+  ok(brief.includes("| Bio \\`101\\` | \\`\\`Cells \\| DNA\\`\\` |"), "the scheduled row stays inside its two cells");
+  ok(!/(^|[^\\])`/.test(brief), "no active code spans survive in the brief");
+});
+
+test("hour labels reject non-finite minutes without changing valid rounding or midnight", function () {
+  for (const value of [NaN, Infinity, -Infinity, undefined, null, "90"]) {
+    equal(engine.hourLabel(value), "--:--", "invalid time has a neutral placeholder");
+  }
+  deepEqual([-1, 0, 59.5, 1439, 1440].map(engine.hourLabel), ["00:00", "00:00", "01:00", "23:59", "00:00"], "valid clock labels");
+});
+
+test("earlier exam counts whole reviews crossing the cutoff and skips finished work", function () {
+  const workspace = singleTopicWorkspace({ examDay: 2, availability: [
+    { day: 0, maxMinutes: 30, windows: [{ start: 8, end: 8.5 }] },
+    { day: 1, maxMinutes: 60, windows: [{ start: 11.5, end: 12 }, { start: 14, end: 14.5 }] }
+  ] });
+  const plan = engine.scheduleWorkspace(workspace, "equal_time");
+  equal(plan.blocks.length, 3, "one early block, one ending at the new exam and one too late");
+  const marked = engine.setBlockDone(workspace, plan.blocks[0], true);
+  const snapshot = JSON.stringify(marked);
+  const preview = engine.simulateShock(marked, ["exam_earlier"], "equal_time");
+  equal(preview.deadline.displacedBlocks, 1, "ending exactly at the exam remains legal");
+  equal(preview.deadline.nextReview.start, "11:30", "finished first block is skipped");
+  equal(preview.deadline.nextReview.day, 1, "next review can be on exam day");
+  equal(JSON.stringify(marked), snapshot, "preview leaves progress and inputs unchanged");
+  const crossing = singleTopicWorkspace({ examDay: 2, availability: [
+    { day: 1, maxMinutes: 30, windows: [{ start: 11.75, end: 12.25 }] }
+  ] });
+  const noTime = engine.simulateShock(crossing, ["exam_earlier"]);
+  equal(noTime.deadline.displacedBlocks, 1, "a review straddling the new exam cannot stay");
+  equal(noTime.deadline.nextReview, null, "there is no invented replacement");
+  equal(engine.simulateShock(singleTopicWorkspace(), ["exam_earlier"]).deadline, null, "a denied move has no deadline card");
+  equal(engine.simulateShock(workspace, ["cut_cap"]).deadline, null, "unrelated previews have no deadline card");
+});
+
+test("combined shock details follow the selected strategy and course ID even with duplicate names", function () {
+  const workspace = smallWorkspace();
+  workspace.courses[1].examHour = 14;
+  workspace.courses[1].name = workspace.courses[0].name;
+  for (const strategy of ["spaced_optimal", "equal_time", "cram_last_minute"]) {
+    const preview = engine.simulateShock(workspace, ["exam_earlier", "cut_cap"], strategy);
+    const before = engine.scheduleWorkspace(workspace, strategy);
+    const after = engine.scheduleWorkspace(preview.workspace, strategy);
+    const detail = preview.deadline;
+    deepEqual([detail.fromDay, detail.toDay], [3, 2], strategy + " moves the harder course");
+    equal(detail.beforeRecall, before.courseOutcomes[1].recallPercent, "same course before the move");
+    equal(detail.afterRecall, after.courseOutcomes[1].recallPercent, "all selected shocks included");
+    deepEqual(detail.nextReview, after.blocks.find(block => block.courseId === "c2") || null, "first actual review in revised order");
+  }
+});
+
+test("earlier exam preview names the date change without altering saved work or exports", function () {
+  const app = bootApp(null);
+  const original = app.saved();
+  const html = () => app.element("shock-deltas").innerHTML;
+  ok(!html().includes("shock-deadline"), "no extra card at startup");
+  app.click("download-ics-button");
+  app.click("shock-toggles", { shock: "exam_earlier" });
+  ok(html().includes("Computer Science moves from <time datetime='2026-05-28'>Thu 05-28</time> to <time datetime='2026-05-27'>Wed 05-27</time>"), "the default move shows both dates");
+  ok(html().includes("6 original reviews end") && html().includes("94.7% to 93.9%"), "default course-specific impact");
+  ok(html().includes("Estimated course recall") && html().includes("min)."), "the card includes the course forecast and timed action");
+  equal(app.saved(), original, "preview does not autosave");
+  app.click("download-ics-button");
+  equal(app.downloads[1].parts[0], app.downloads[0].parts[0], "calendar still reflects committed work");
+  app.click("clear-shock-button");
+  ok(!html().includes("shock-deadline"), "clear removes preview");
+  const custom = singleTopicWorkspace({ examDay: 2 });
+  custom.courses[0].name = "<Course>";
+  custom.courses[0].topics[0].name = "<Topic>";
+  const shared = bootApp(null, { location: { hash: engine.planShareHash(custom, "spaced_optimal") } });
+  shared.click("plan-share-banner", { planAction: "load" });
+  shared.click("shock-toggles", { shock: "exam_earlier" });
+  const safe = shared.element("shock-deltas").innerHTML;
+  ok(safe.includes("&lt;Course&gt;") && safe.includes("&lt;Topic&gt;"), "user-controlled names are escaped");
+});
+
+test("calendar reminders attach only to unfinished reviews and preserve event bytes", function () {
+  const workspace = smallWorkspace();
+  const plan = engine.scheduleWorkspace(workspace);
+  const result = engine.scheduleWorkspace(engine.setBlockDone(workspace, plan.blocks[0], true));
+  ok(result.blocks[0].done && result.blocks.length > 1, "fixture has both completed and unfinished reviews");
+  for (const utc of [false, true]) {
+    const plain = engine.exportScheduleICS(result, { utc });
+    const reminders = engine.exportScheduleICS(result, { utc, studyReminders: true });
+    ok(!plain.includes("VALARM"), "default stays silent");
+    const events = reminders.split("BEGIN:VEVENT\r\n").slice(1);
+    equal(events.length, result.blocks.length, "one event per block");
+    events.forEach(function checkAlarm(event, index) {
+      const block = result.blocks[index];
+      const alarms = event.match(/BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nDESCRIPTION:[\s\S]*?\r\nEND:VALARM\r\n/g) || [];
+      equal(alarms.length, block.done ? 0 : 1, "exactly one reminder per unfinished review");
+      if (!block.done) {
+        ok(alarms[0].replace(/\r\n /g, "").includes("Explain " + block.topicName + " from memory"), "prompt names the topic");
+      }
+    });
+    equal(reminders.replace(/BEGIN:VALARM\r\n[\s\S]*?END:VALARM\r\n/g, ""), plain, "times, UIDs and event content stay identical");
+  }
+  const empty = engine.scheduleWorkspace(singleTopicWorkspace({ availability: [{ day: 0, maxMinutes: 0, windows: [] }] }));
+  const markers = engine.exportScheduleICS(empty, { studyReminders: true });
+  ok(markers.includes("SUMMARY:Exam:") && !markers.includes("VALARM"), "no study reminders on exam markers");
+});
+
+test("calendar reminder prompts escape text and fold multibyte content at 75 octets", function () {
+  const result = engine.scheduleWorkspace(singleTopicWorkspace());
+  result.blocks[0].topicName = "学".repeat(32) + ",;\\\r\nEND:VALARM";
+  const calendar = engine.exportScheduleICS(result, { studyReminders: true });
+  ok(calendar.split("\r\n").every(line => Buffer.byteLength(line, "utf8") <= 75), "all physical lines fit");
+  const unfolded = calendar.replace(/\r\n /g, "");
+  ok(unfolded.includes("Explain " + "学".repeat(32) + "\\,\\;\\\\\\nEND:VALARM from memory"), "text survives escaping and folding");
+  equal((unfolded.match(/\r\nEND:VALARM\r\n/g) || []).length, result.blocks.length, "input cannot inject an alarm boundary");
+});
+
+test("calendar download honors the reminder checkbox independently from UTC", function () {
+  const app = bootApp(null);
+  const toggle = app.element("study-reminders");
+  const saved = app.saved();
+  const download = () => {
+    app.click("download-ics-button");
+    return app.downloads.at(-1).parts[0];
+  };
+  const silent = download();
+  ok(!silent.includes("VALARM"), "unchecked on boot");
+  toggle.checked = true;
+  ok(download().includes("TRIGGER:-PT10M"), "floating local download includes alarms");
+  app.element("utc-times-toggle").checked = true;
+  const utc = download();
+  ok(utc.includes("BEGIN:VALARM") && /DTSTART:\d{8}T\d{6}Z/.test(utc), "UTC download includes alarms");
+  toggle.checked = false;
+  ok(!download().includes("VALARM"), "opting out returns to silent export");
+  equal(app.saved(), saved, "export options do not edit the saved plan");
 });
 
 after(function printAssertionCount() {
