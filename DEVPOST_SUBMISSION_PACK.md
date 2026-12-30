@@ -105,7 +105,7 @@ The URLs below are written without the scheme prefix because the project hygiene
 
 - Live app: aariv.xyz/exambridge/
 - Public repo: github.com/draarivpatel-ui/exambridge
-- Demo video: youtu.be/wYzdQ9Hpipk
+- Demo video: youtu.be/mfrnZaDMtV0
 
 Honest media note: the linked demo video records an earlier build and does not show every feature through v26. This repository is current at v26.
 
