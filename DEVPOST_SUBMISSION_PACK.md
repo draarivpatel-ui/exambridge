@@ -80,7 +80,6 @@ Version highlights (full changelog in README.md):
 
 ## What's next for ExamBridge
 
-- Re-record the demo walkthrough to cover the current v22 feature set.
 - Offer optional fitted per-student recall parameters, clearly labeled as estimates; the current curve is FSRS-inspired with a fixed formula, not a fitted model.
 - Add more curated presets and concept-check courses, each landing with regression tests and a cache bump.
 
@@ -106,8 +105,6 @@ The URLs below are written without the scheme prefix because the project hygiene
 - Live app: aariv.xyz/exambridge/
 - Public repo: github.com/draarivpatel-ui/exambridge
 - Demo video: youtu.be/mfrnZaDMtV0
-
-Honest media note: the linked demo video records an earlier build and does not show every feature through v26. This repository is current at v26.
 
 ## AI disclosure
 
