@@ -224,6 +224,20 @@ main {
   padding: 0 clamp(1rem, 3vw, 2.2rem) 3rem;
 }
 
+.site-footer {
+  max-width: 1500px;
+  margin: 0 auto;
+  padding: 1.25rem clamp(1rem, 3vw, 2.2rem) 2.5rem;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 0.85rem;
+  line-height: 1.5;
+}
+
+.site-footer p {
+  margin: 0;
+}
+
 .paper-card {
   position: relative;
   background:
@@ -2529,6 +2543,10 @@ html[data-theme="dark"] button.shock-toggle.active {
 
   .app-header,
   main {
+    display: none !important;
+  }
+
+  .site-footer {
     display: none !important;
   }
 

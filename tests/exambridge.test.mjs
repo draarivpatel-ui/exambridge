@@ -932,12 +932,12 @@ test("Regression: full-width CSV formula prefixes and Markdown brackets are neut
 test("Regression: service worker only deletes its own older caches", async function () {
   const swCode = readFileSync(path.join(projectRoot, "sw.js"), "utf8");
   const currentName = /CACHE_PREFIX\s*=\s*"([^"]+)"/.exec(swCode)[1] + /CACHE_NAME\s*=\s*CACHE_PREFIX\s*\+\s*"([^"]+)"/.exec(swCode)[1];
-  equal(currentName, "exambridge-cache-v26", "core asset changes ship in a bumped service-worker cache");
+  equal(currentName, "exambridge-cache-v27", "core asset changes ship in a bumped service-worker cache");
   const listeners = {};
   const deleted = [];
   const installed = [];
   const fakeCaches = {
-    keys: function keys() { return Promise.resolve(["exambridge-cache-v1", "exambridge-cache-v25", currentName, "other-app-cache", "workbox-precache-v2", "exambridge-settings"]); },
+    keys: function keys() { return Promise.resolve(["exambridge-cache-v1", "exambridge-cache-v25", "exambridge-cache-v26", currentName, "other-app-cache", "workbox-precache-v2", "exambridge-settings"]); },
     delete: function remove(key) { deleted.push(key); return Promise.resolve(true); },
     async open(name) {
       equal(name, currentName, "install writes to the current cache");
@@ -959,7 +959,7 @@ test("Regression: service worker only deletes its own older caches", async funct
     "src/presets.js", "src/app.js", "assets/icon-192.png", "assets/icon-512.png"], "install caches all nine shell entries");
   listeners.activate({ waitUntil: function waitUntil(promise) { pending = promise; } });
   await pending;
-  deepEqual(deleted, ["exambridge-cache-v1", "exambridge-cache-v25"], "activate deletes only older exambridge-cache-* entries");
+  deepEqual(deleted, ["exambridge-cache-v1", "exambridge-cache-v25", "exambridge-cache-v26"], "activate deletes only older exambridge-cache-* entries");
 });
 
 test("Regression: malformed pod windows are rejected and never overwrite the saved plan", function () {
@@ -3527,10 +3527,31 @@ test("v15 regression: the check-in and heatmap HTML elements exist and are wired
   ok(/<button type="button" id="undo-missed-day-button"/.test(html), "undo is a real button");
 });
 
-test("the service worker cache is bumped to v26", function () {
+test("the service worker cache is bumped to v27", function () {
   const sw = readFileSync(path.join(projectRoot, "sw.js"), "utf8");
-  ok(/CACHE_PREFIX \+ "v26"/.test(sw), "sw.js cache name is exambridge-cache-v26");
-  ok(!/"v25"/.test(sw), "sw.js no longer references v25");
+  ok(/CACHE_PREFIX \+ "v27"/.test(sw), "sw.js cache name is exambridge-cache-v27");
+  ok(!/"v26"/.test(sw), "sw.js no longer references v26");
+});
+
+test("the AI disclosure footer shows on screen, hides in print, and ships on cache v27", function () {
+  const html = readFileSync(path.join(projectRoot, "index.html"), "utf8");
+  const css = readFileSync(path.join(projectRoot, "styles.css"), "utf8");
+  const sw = readFileSync(path.join(projectRoot, "sw.js"), "utf8");
+  const footerIndex = html.indexOf("<footer class=\"site-footer\">");
+  ok(footerIndex > html.indexOf("</main>"), "the site footer follows the main planner content");
+  ok(footerIndex < html.indexOf("<section class=\"print-brief\""), "the site footer sits before the print brief");
+  ok(html.includes("<p>AI coding tools wrote most of the code and tests.</p>"), "the footer carries the exact AI disclosure line");
+  const screenRule = /\.site-footer\s*\{([\s\S]*?)\}/.exec(css);
+  ok(screenRule, "styles.css styles the site footer for screen");
+  ok(/border-top:\s*1px solid var\(--border\)/.test(screenRule[1]), "the footer keeps a subtle muted border-top");
+  ok(/color:\s*var\(--muted\)/.test(screenRule[1]), "the footer uses the muted ink color");
+  const rootBlock = /:root\s*\{([\s\S]*?)\}/.exec(css)[1];
+  const darkBlock = /html\[data-theme="dark"\]\s*\{([\s\S]*?)\}/.exec(css)[1];
+  greaterEqual(contrastRatio(cssVariable(rootBlock, "muted"), cssVariable(rootBlock, "paper")), 4.5, "light footer text meets WCAG AA on the paper background");
+  greaterEqual(contrastRatio(cssVariable(darkBlock, "muted"), cssVariable(darkBlock, "paper")), 4.5, "dark footer text meets WCAG AA on the paper background");
+  const print = css.split("@media print")[1].split("@media")[0];
+  ok(/\.site-footer\s*\{[^}]*display:\s*none\s*!important/.test(print), "the print stylesheet hides the site footer so the brief stays one page");
+  ok(/CACHE_PREFIX \+ "v27"/.test(sw), "sw.js cache name is exambridge-cache-v27");
 });
 
 test("v15 regression: the check-in and heatmap styles keep narrow viewports and touch targets", function () {

@@ -14,13 +14,17 @@ ExamBridge is an original, offline-first finals-week planner built for Cosmo Hac
 
 The project has zero runtime dependencies, zero development dependencies, and no network-required assets. It is designed to keep working when campus Wi-Fi does not.
 
+## AI disclosure footer in v27
+
+A visible footer below the planner carries the AI disclosure line: AI coding tools wrote most of the code and tests. The footer uses the muted ink color at WCAG AA contrast in both themes with a subtle border-top, adds no horizontal overflow at 390px or 1280px, and stays hidden in the print stylesheet so the study brief still fits one page on Letter or A4. The service worker caches nine entries in `exambridge-cache-v27`.
+
 ## Earlier exams and review reminders in v26
 
 Try **Exam 1 day earlier** in What-If Exam Shock. The preview names the course and shows both dates. It counts original reviews that would finish too late, even if the planner finds a replacement. The course forecast and next unfinished review reflect all selected shocks. Clear the preview to keep the original plan, or apply it to update the schedule.
 
 Under **Export & Share**, turn on **10 min alerts** before downloading **Calendar file**. Each unfinished review gets a display reminder with the topic, duration and a prompt to explain it from memory. Completed blocks and exam markers stay silent. Reminders are off by default and depend on the importing calendar's alarm settings.
 
-Markdown briefs preserve literal backticks. Invalid clock values display `--:--`. The service worker caches nine entries in `exambridge-cache-v26`.
+Markdown briefs preserve literal backticks. Invalid clock values display `--:--`. The v26 release cached nine entries in `exambridge-cache-v26`.
 
 ## Phone controls and export in v25
 
@@ -66,7 +70,7 @@ npm run check
 npm test
 ```
 
-The check script verifies JavaScript syntax, the empty dependency objects, offline asset paths, PNG signatures, absence of external scheme strings in runtime code (documentation files may reference project URLs), and absence of UTF-8 en or em dash bytes. In v26, `npm test` passes 227 tests with 5230 assertions (`EXACT_ASSERTION_COUNT=5230`). The project check covers 18 files, including seven JavaScript files, with zero errors.
+The check script verifies JavaScript syntax, the empty dependency objects, offline asset paths, PNG signatures, absence of external scheme strings in runtime code (documentation files may reference project URLs), and absence of UTF-8 en or em dash bytes. In v27, `npm test` passes 228 tests with 5240 assertions (`EXACT_ASSERTION_COUNT=5240`). The project check covers 18 files, including seven JavaScript files, with zero errors.
 
 Useful regeneration command:
 
@@ -289,7 +293,7 @@ ExamBridge includes:
 - RFC 5545 calendar export in floating local or UTC-marked forms with byte-aware line folding, content-hashed event UIDs, four-digit years, no iTIP `METHOD`, and exam-start marker events when a plan has no study blocks
 - a printable Markdown study brief that escapes table pipes, markup, and link brackets
 - a compact print stylesheet for a one-page paper brief
-- a web app manifest, service worker cache, and locally generated PNG icons; the service worker serves runtime assets stale-while-revalidate from `exambridge-cache-v26` (a cached copy answers at once while the network refreshes it in the background, so updates never freeze behind a cache-first entry) and only retires its own older `exambridge-cache-` caches
+- a web app manifest, service worker cache, and locally generated PNG icons; the service worker serves runtime assets stale-while-revalidate from `exambridge-cache-v27` (a cached copy answers at once while the network refreshes it in the background, so updates never freeze behind a cache-first entry) and only retires its own older `exambridge-cache-` caches
 - local autosave that only ever stores a workspace that passed validation, so an invalid draft never replaces the last good plan
 - a hand-written fixed-Huffman DEFLATE and CRC32 PNG encoder in the icon generator; no image library is used
 
