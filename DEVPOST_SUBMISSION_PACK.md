@@ -111,4 +111,4 @@ Honest media note: the linked demo video records an earlier build and does not s
 
 ## AI disclosure
 
-AI coding tools wrote most of the code and tests under solo human direction. The forgetting curve is FSRS-inspired with a fixed formula, not a fitted FSRS model, and the recall forecasts are planning estimates rather than predictions of real exam scores.
+AI coding tools wrote most of the code and tests. The forgetting curve is FSRS-inspired with a fixed formula, not a fitted FSRS model, and the recall forecasts are planning estimates rather than predictions of real exam scores.
