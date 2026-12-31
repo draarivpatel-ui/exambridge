@@ -6,6 +6,12 @@
 - Public Repo: https://github.com/draarivpatel-ui/exambridge
 - Demo Video: https://youtu.be/mfrnZaDMtV0
 
+You have 1,350 minutes left before four exams. Does spacing your review actually protect your weakest topic better than splitting your time evenly?
+
+Open the default sample schedule at https://aariv.xyz/exambridge/ and drag the daily cap to 135 minutes. In the exact same 1,350 study minutes, the weakest topic's projected readiness jumps from 70.9% (equal split) to 88.9% (spaced plan), an 18.0-point lead from ordering alone. The lead narrows to 0.0 points at 180-210 minutes per day when time is plentiful. Cramming uses only 38% to 53% of the spaced plan's study minutes across the six sample presets, so its lower score reflects both late timing and fewer total minutes.
+
+Every preset and schedule in ExamBridge is a sample, synthetic scenario. No real student used this app, and no real student data is included. These are planning estimates from a fixed memory formula, not predicted grades.
+
 ExamBridge is an original, offline-first finals-week planner built for Cosmo Hacks 2026 and the Tech for Student and Community Life theme. It combines three student-centered tools in one warm campus notebook interface:
 
 - an exact-constraint study schedule optimizer for finals week

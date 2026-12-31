@@ -8,9 +8,15 @@ App version: v27 (see the changelog in README.md)
 
 ## Tagline
 
-ExamBridge - Finals Week Study Planner. Measured on the built-in four-person study pod preset: weakest topic 90.0% vs 83.3% with 45 fewer minutes than an equal split.
+Four finals, 11 days: does spacing your review protect your weakest topic better than splitting your time evenly?
 
 ## Elevator pitch
+
+You have 1,350 minutes left before four exams. Does spacing your review actually protect your weakest topic better than splitting your time evenly?
+
+Open the default sample schedule at aariv.xyz/exambridge/ and drag the daily cap to 135 minutes. In the exact same 1,350 study minutes, the weakest topic's projected readiness jumps from 70.9% (equal split) to 88.9% (spaced plan), an 18.0-point lead from ordering alone. The lead narrows to 0.0 points at 180-210 minutes per day when time is plentiful. Cramming uses only 38% to 53% of the spaced plan's study minutes across the six sample presets, so its lower score reflects both late timing and fewer total minutes.
+
+Every preset and schedule in ExamBridge is a sample, synthetic scenario. No real student used this app, and no real student data is included. These are planning estimates from a fixed memory formula, not predicted grades.
 
 ExamBridge is an original, offline-first finals-week planner with zero runtime and zero development dependencies. It combines three student-centered tools in one warm campus notebook interface: an exact-constraint study schedule optimizer, an FSRS-inspired forgetting and spaced-recall model, and a study-pod overlap and reciprocal peer-teaching planner. It is designed to keep working when campus Wi-Fi does not, and every headline number it shows can be recomputed by its test suite: 228 tests and 5240 assertions, all passing.
 
