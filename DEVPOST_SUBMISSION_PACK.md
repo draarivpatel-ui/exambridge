@@ -58,7 +58,7 @@ Version highlights (full changelog in README.md):
 
 ## Challenges we ran into
 
-- Proving optimality instead of claiming it. We built a separately written brute-force enumeration in the test suite that shares the same validity and scoring functions, and made the optimizer exhaustively enumerate small instances so the claim is cross-checked, not marketing.
+- Cross-checking enumeration instead of claiming optimality. We built a separately written brute-force enumeration in the test suite that shares the same validity and scoring functions, and made the optimizer exhaustively enumerate small instances so the claim is cross-checked, not marketing.
 - Byte-exact exports across spreadsheets and calendars. RFC 4180 formula-injection neutralization had to cover full-width =, +, -, and @ prefixes, and RFC 5545 required byte-aware line folding, content-hashed event UIDs, four-digit years, and DST-safe UTC.
 - Share links with zero backend. Links are decoded with a strict hand-written codec that rejects malformed, oversized, and hostile hashes, and opening a link never touches the autosave until the student explicitly loads the plan.
 - Honest edge states. Zero study time, shocks that cannot apply, missed days with no remaining capacity, an empty plan to diagnose, and an all-clear advisor each report a plain message instead of failing or pretending.
