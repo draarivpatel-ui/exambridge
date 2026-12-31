@@ -1,16 +1,20 @@
 # ExamBridge
 
+Four finals and 1,350 minutes left. How do you protect your weakest topic?
+
 **Division: Middle & High School**
 
 - Live Demo: https://aariv.xyz/exambridge/
 - Public Repo: https://github.com/draarivpatel-ui/exambridge
 - Demo Video: https://youtu.be/mfrnZaDMtV0
 
-You have 1,350 minutes left before four exams. Does spacing your review actually protect your weakest topic better than splitting your time evenly?
+You have 1,350 minutes left before four exams. Does spacing your review protect your weakest topic better than splitting your time evenly?
 
-Open the default sample schedule at https://aariv.xyz/exambridge/ and drag the daily cap to 135 minutes. In the exact same 1,350 study minutes, the weakest topic's projected readiness jumps from 70.9% (equal split) to 88.9% (spaced plan), an 18.0-point lead from ordering alone. The lead narrows to 0.0 points at 180-210 minutes per day when time is plentiful. Cramming uses only 38% to 53% of the spaced plan's study minutes across the six sample presets, so its lower score reflects both late timing and fewer total minutes.
+Try it. Open the sample schedule at https://aariv.xyz/exambridge/ and drag the daily cap to 135 minutes. Both plans get the same 1,350 minutes, but the weakest topic goes from 70.9% projected recall with an equal split to 88.9% with the spaced plan. The spaced plan picks the days and gives the topics that need it more of the time.
 
-Every preset and schedule in ExamBridge is a sample, synthetic scenario. No real student used this app, and no real student data is included. These are planning estimates from a fixed memory formula, not predicted grades.
+The lead depends on your cap. It is 18.0 points at 135 minutes a day, nothing at 180 to 210, and 6 to 7 points from 225 up. Cramming is shown too, but it uses only 38% to 53% of the study minutes of the spaced plan, so its lower score comes from less time as well as late timing.
+
+Every schedule in the app is a made up sample. These are planning estimates from a fixed memory formula, not predicted grades.
 
 ExamBridge is an original, offline-first finals-week planner built for Cosmo Hacks 2026 and the Tech for Student and Community Life theme. It combines three student-centered tools in one warm campus notebook interface:
 
