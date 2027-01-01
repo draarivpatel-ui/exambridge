@@ -113,7 +113,7 @@ The URLs below are written without the scheme prefix because the project hygiene
 
 - Live app: aariv.xyz/exambridge/
 - Public repo: github.com/draarivpatel-ui/exambridge
-- Demo video: youtu.be/mfrnZaDMtV0
+- Demo video: youtu.be/biuPTk9qco4
 
 ## AI disclosure
 

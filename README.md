@@ -6,7 +6,7 @@ Four finals and 1,350 minutes left. How do you protect your weakest topic?
 
 - Live Demo: https://aariv.xyz/exambridge/
 - Public Repo: https://github.com/draarivpatel-ui/exambridge
-- Demo Video: https://youtu.be/mfrnZaDMtV0
+- Demo Video: https://youtu.be/biuPTk9qco4
 
 You have 1,350 minutes left before four exams. Does spacing your review protect your weakest topic better than splitting your time evenly?
 
