@@ -5,6 +5,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
+import { runLeadSweep } from "../scripts/lead-sweep.mjs";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(testDir, "..");
@@ -6034,6 +6035,25 @@ test("calendar download honors the reminder checkbox independently from UTC", fu
   toggle.checked = false;
   ok(!download().includes("VALARM"), "opting out returns to silent export");
   equal(app.saved(), saved, "export options do not edit the saved plan");
+});
+
+test("lead sweep pins min, median, max, ties, and zero losses across 6 presets x 15 caps", function () {
+  const { summary, rows } = runLeadSweep();
+  equal(summary.presetCount, 6, "six curated presets swept");
+  equal(summary.capCount, 15, "fifteen daily caps from 90 to 300 step 15");
+  equal(summary.totalRuns, 90, "ninety total preset-by-cap runs");
+  almost(summary.minLead, 0.0, 0.01, "minimum weakest-topic lead is 0.0 points");
+  almost(summary.medianLead, 6.15, 0.02, "median weakest-topic lead is 6.15 points");
+  almost(summary.maxLead, 19.47, 0.05, "maximum weakest-topic lead is ~19.5 points");
+  equal(summary.ties, 9, "exactly 9 ties across 90 runs");
+  equal(summary.losses, 0, "spaced never trails equal on the weakest topic");
+  const pod135 = rows.find((r) => r.presetId === "study_pod_four" && r.capMinutes === 135);
+  const pod180 = rows.find((r) => r.presetId === "study_pod_four" && r.capMinutes === 180);
+  almost(pod135.spacedWeakest, 88.9, 0.1, "study pod 135m spaced weakest ~88.9%");
+  almost(pod135.equalWeakest, 70.9, 0.1, "study pod 135m equal weakest ~70.9%");
+  almost(pod180.spacedWeakest, 87.1, 0.1, "study pod 180m spaced weakest dips to ~87.1%");
+  equal(pod180.lead, 0, "study pod 180m ties equal split");
+  ok(pod180.spacedExamRecall > pod135.spacedExamRecall, "overall exam-day recall rises from 135m (91.7%) to 180m (92.2%)");
 });
 
 after(function printAssertionCount() {

@@ -80,7 +80,7 @@ npm run check
 npm test
 ```
 
-The check script verifies JavaScript syntax, the empty dependency objects, offline asset paths, PNG signatures, absence of external scheme strings in runtime code (documentation files may reference project URLs), and absence of UTF-8 en or em dash bytes. In v27, `npm test` passes 228 tests with 5240 assertions (`EXACT_ASSERTION_COUNT=5240`). The project check covers 18 files, including seven JavaScript files, with zero errors.
+The check script verifies JavaScript syntax, the empty dependency objects, offline asset paths, PNG signatures, absence of external scheme strings in runtime code (documentation files may reference project URLs), and absence of UTF-8 en or em dash bytes. In v27, `npm test` passes 229 tests with 5253 assertions (`EXACT_ASSERTION_COUNT=5253`). The project check covers 19 files, including eight JavaScript files, with zero errors.
 
 Useful regeneration command:
 
@@ -166,13 +166,13 @@ The flu and crunch rows share the same minute totals because each takes 540 minu
 - **Stale-state elimination.** Switching strategy (Spaced / Equal Split / Cram) now re-renders the cognitive load heatmap, the check-in panel, and the calibration panel, and clears any stale preview. Changing a concept-check answer, confidence slider, or quiz slider invalidates the scored calibration preview immediately. Changing the selected subject clears the session and preview. Apply Calibration re-collects live form responses and refuses to commit if they differ from the scored preview.
 - **Overload-honest Bottleneck Advisor.** When the diagnosed bottleneck is an overloaded study day, the recovery search never extends availability windows or raises the global cap. It only tries raising caps on other days so the optimizer can spread blocks onto slack days, skips the flagged day entirely, and rejects any candidate that would increase the flagged day's load. The no-recovery message for overload suggests spreading or reducing load instead of adding capacity.
 - **Readable mobile calibration labels and one-page print brief.** The Calibration Strip now uses stacked HTML rows with readable HTML topic-name and bias labels (0.80-0.85rem) alongside a compact safe-DOM SVG plot, instead of SVG text that scaled down to 4.7px on a 390px phone. The meaningless diagonal reference is removed. Both the heatmap and calibration strip repaint on theme changes. The print stylesheet uses compact font sizes (7.8pt body, 6.8pt tables) and 0.35in margins with `size: auto` so the default brief fits one page on both US Letter and A4.
-- **Prize-eligibility division header.** `Division: Middle & High School (Grades 6-12)` now appears at the top of README.md and DEVPOST_SUBMISSION_PACK.md.
+- **Prize-eligibility division header.** `Division: Middle & High School` now appears at the top of README.md and DEVPOST_SUBMISSION_PACK.md.
 - Added 16 regression tests (160 total, 3990 assertions) covering all five judge-ranked fixes.
 - Service worker cache bumped to `exambridge-cache-v18`.
 
 ## What changed in v17
 
-- Fixed a visual clipping bug in the v16 Score Calibration SVG chart (Calibration Strip). The right-edge bias labels (`+10%`, `-30%`, `-40%`, and even `-100%` / `+100%`) could clip the `%` glyph roughly in half at the right edge of the SVG card. The Calibration Strip renderer in `src/app.js` now uses a `rightPad` of 60 (up from 24) inside the SVG viewBox, so every bias label sits strictly inside the viewBox width with a generous right gutter of at least 18px at any viewport width (320px, 390px, 1280px).
+- Fixed a visual clipping bug in the v16 Score Calibration SVG chart (Calibration Strip) by widening its right gutter (later superseded in v18 when bias labels moved to stacked HTML rows beside the SVG plot).
 - Added one regression test (144 total, 3679 assertions) that parses the `renderCalibrationStrip` layout constants from the shipped source and verifies the widest possible bias label (`-100%` at 9px bold) plus a minimum 18px right gutter always fits inside the SVG viewBox width.
 - Service worker cache bumped to `exambridge-cache-v17`.
 
@@ -180,8 +180,8 @@ The flu and crunch rows share the same minute totals because each takes 540 minu
 
 - Added the Interactive Mastery Quick-Check & Live Forgetting-Curve Recalibrator ("Prove Your Readiness"). Students chronically overestimate or underestimate how well they know each exam topic, so the new panel lets a student pick any active exam subject and complete a 3-question rapid diagnostic. Default preset subjects use built-in deterministic concept checks (three questions per course, each with four options, a correct answer, and a difficulty weight); custom user exams fall back transparently to a self-rated quiz score from 0 to 100%.
 - The engine computes exact Calibration Bias per topic (overconfident, calibrated, or underconfident, with a +/-10% threshold) and a bounded, deterministic mastery adjustment. Overconfidence lowers a topic's initial stability because actual mastery is weaker than the student believes; underconfidence raises it. The proportional shift is capped at 35% and the result is clamped strictly to the engine's valid stability bounds (0.05 to 120 days), matching workspace validation.
-- The panel previews and applies the real ExamBridge deterministic optimizer live. Before and after Apply Calibration it shows exact Expected Exam-Day Recall per exam and overall, exact Study Hours Reallocated (minutes freed from now-mastered topics and shifted into now-weak topics), and proof that the sleep-guard and zero-clash invariants still hold. One click on Apply Calibration commits the calibrated workspace; Exact Undo restores the prior mastery and schedule bit-for-bit through an engine-normalized snapshot.
-- A pure-DOM SVG Confidence vs Verified Recall Calibration Strip renders each topic as a row with a hollow confidence dot, a filled verified-recall dot, and a color-coded bias line (accent for overconfident, teal for underconfident, muted for calibrated) against a dashed perfect-calibration diagonal. All colors resolve from the same CSS custom properties as the rest of the app, meeting WCAG AA contrast (text >= 4.5:1, bars/borders >= 3.0:1) in both light and dark themes. All buttons and controls keep >= 44x44px touch targets on mobile.
+- The panel previews and applies the real ExamBridge deterministic optimizer live. Before and after Apply Calibration it shows exact Expected Exam-Day Recall per exam and overall, factual per-topic study-time changes (refined in v21 to report moved minutes by topic without inferring mastery), and proof that the sleep-guard and zero-clash invariants still hold. One click on Apply Calibration commits the calibrated workspace; Exact Undo restores the prior mastery and schedule bit-for-bit through an engine-normalized snapshot.
+- A pure-DOM SVG Confidence vs Verified Recall Calibration Strip renders each topic as a row with a hollow confidence dot, a filled verified-recall dot, and a color-coded bias line (accent for overconfident, teal for underconfident, muted for calibrated; v18 moved topic and bias labels to readable HTML rows and removed the earlier diagonal reference). All colors resolve from the same CSS custom properties as the rest of the app, meeting WCAG AA contrast (text >= 4.5:1, bars/borders >= 3.0:1) in both light and dark themes. All buttons and controls keep >= 44x44px touch targets on mobile.
 - The calibration summary is included in the print brief, and a `beforeprint` listener renders the brief on native Cmd+P / Ctrl+P so the print path stays complete and compact without passing through the Print brief button. `#plan=` hash sharing preserves and recomputes calibration cleanly because the panel always runs on the loaded workspace.
 - Added 27 regression tests (143 total, 3672 assertions) covering calibration bias math and classification thresholds, deterministic mastery clamping to engine bounds, concept-check scoring, real optimizer before/after recall proof with exact parity against direct scheduleWorkspace calls, Exact Undo bit-for-bit restoration, sleep-guard and zero-clash preservation across all six presets, custom-exam self-rated fallback, determinism across repeated runs, all three strategies, input-workspace immutability, the app-level panel wiring, safe-DOM SVG construction (zero unsafe innerHTML), narrow-viewport and touch-target CSS rules, and print rules.
 - Service worker cache bumped to `exambridge-cache-v16`.
@@ -292,7 +292,23 @@ Weakest-topic recall for the spaced plan against an equal split of the same slot
 | Four-person study pod | 90.0% | 83.3% | 84.7% |
 | Sleep-first recovery | 87.2% | 83.4% | 85.1% |
 
-The optimizer maximizes weighted exam-day recall, not the weakest topic directly, so the weakest-topic lead is a measured result on these presets rather than a guarantee for every workspace. Every preset exam falls on a weekday, and no strategy places a study block during any exam. On every preset the spaced plan's last block ends no later than the equal split's or the cram baseline's. The four-person study pod agrees to stop by 21:15 each night, and its spaced plan ends by 20:45 while using no more study minutes than the equal split. The student athlete's last study block ends by 21:30, inside the 21:45 sleep guard before early practice.
+The optimizer maximizes weighted exam-day recall, not the weakest topic directly, so the weakest-topic lead is a measured result on these presets rather than a guarantee for every workspace. For the same reason, raising the daily cap on the four-person study pod from 135 to 180 minutes lets the weakest topic dip from 88.9% to 87.1% while overall weighted exam-day recall rises from 91.7% to 92.2%.
+
+### Weakest-topic lead sweep (6 presets x 15 caps = 90 runs)
+
+Reproduce with `node scripts/lead-sweep.mjs` (daily caps 90 to 300 minutes in steps of 15, comparing Spaced minus Equal split on weakest-topic recall):
+
+| Preset | Min lead | Median lead | Max lead | Ties | Losses |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| AP finals crunch | 0.0 pts | 11.6 pts | 11.9 pts | 3 | 0 |
+| STEM midterms | 4.5 pts | 6.9 pts | 19.5 pts | 0 | 0 |
+| Student athlete | 2.0 pts | 2.0 pts | 6.6 pts | 0 | 0 |
+| Commuter and part-time | 2.4 pts | 2.4 pts | 18.1 pts | 0 | 0 |
+| Four-person study pod | 0.0 pts | 6.7 pts | 18.0 pts | 3 | 0 |
+| Sleep-first recovery | 0.0 pts | 6.1 pts | 13.1 pts | 3 | 0 |
+| **All 90 runs** | **0.0 pts** | **6.15 pts** | **19.5 pts** | **9** | **0** |
+
+Every preset exam falls on a weekday, and no strategy places a study block during any exam. On every preset the spaced plan's last block ends no later than the equal split's or the cram baseline's. The four-person study pod agrees to stop by 21:15 each night, and its spaced plan ends by 20:45 while using no more study minutes than the equal split. The student athlete's last study block ends by 21:30, inside the 21:45 sleep guard before early practice.
 
 ## Exports and offline behavior
 
@@ -317,6 +333,7 @@ src/presets.js              six curated realistic student presets
 src/app.js                  browser interface and canvas visualizations
 scripts/check.mjs           dependency and project hygiene checker
 scripts/generate-icons.mjs  zero-dependency PNG icon generator
+scripts/lead-sweep.mjs      90-run weakest-topic lead sweep across 6 presets and 15 daily caps
 tests/exambridge.test.mjs   deterministic test suite
 assets/                     generated application icons
 ```
